@@ -7,7 +7,8 @@ Left: the folders, with only the NeXus files in them. Right of it: the content o
 with the NeXus class, type, shape, unit and value of every group and field. Below: the attributes and
 the full value of the selected item.
 
-Needs Qt for Python: PySide6, PyQt6 or PyQt5, through qtpy.
+Needs Qt for Python: PySide6, PyQt6 or PyQt5, through qtpy. The look is the Visual Studio theme of
+vs_theme.py, dark or light (View > Theme).
 """
 import html
 import os
@@ -19,11 +20,12 @@ from dataclasses import dataclass, field
 import h5py
 import numpy as np
 from qtpy.QtCore import QDir, QSettings, QSize, QSortFilterProxyModel, Qt, Signal
-from qtpy.QtGui import QAction, QGuiApplication, QKeySequence
+from qtpy.QtGui import QAction, QActionGroup, QBrush, QColor, QGuiApplication, QKeySequence
 from qtpy.QtWidgets import (
     QApplication,
+    QDockWidget,
     QFileDialog,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -32,16 +34,16 @@ from qtpy.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
-    QSplitter,
     QStyle,
     QTextBrowser,
-    QToolButton,
     QTreeView,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+
+from vs_theme import THEMES, apply_theme, set_dark_title_bar
 
 try:
     from qtpy.QtWidgets import QFileSystemModel
@@ -177,12 +179,12 @@ class AddressBarLabel(QLabel):
     def __init__(self, txt, interact=True):
         super().__init__(f" {txt} ")
         self.interaction_allowed = interact
+        self.setObjectName("crumb" if interact else "crumbSeparator")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if interact:
-            self.setStyleSheet("QLabel { border-radius: 5px; } QLabel:hover { background-color: #d4d2d2; }")
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(Policy.Preferred, Policy.Preferred)
-        self.setFixedWidth(self.fontMetrics().horizontalAdvance(self.text()) + 2)
+        self.setFixedWidth(self.fontMetrics().horizontalAdvance(self.text()) + 4)
 
     def mousePressEvent(self, event):
         if self.interaction_allowed and event.button() == Qt.MouseButton.LeftButton:
@@ -196,17 +198,14 @@ class AddressBar(QWidget):
     def __init__(self):
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setObjectName("main_frame")
-        self.setStyleSheet("QWidget#main_frame { border: 2px grey; border-radius: 5px; background-color: white; }")
+        self.setObjectName("addressBar")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self.sub_frame = QWidget()
-        self.sub_frame.setObjectName("sub_frame")
-        self.sub_frame.setStyleSheet("QWidget#sub_frame { border-radius: 5px; background-color: white; }")
         self.sub_layout = QHBoxLayout(self.sub_frame)
         self.sub_layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        self.sub_layout.setContentsMargins(5, 2, 5, 2)
+        self.sub_layout.setContentsMargins(4, 2, 4, 2)
         self.sub_layout.setSpacing(0)
         layout.addWidget(self.sub_frame)
         self.path_parts = ()
@@ -309,6 +308,7 @@ class ContentTree(QTreeWidget):
                        shortcutContext=Qt.ShortcutContext.WidgetShortcut, triggered=self.copy_path)
         self.addAction(copy)
         self.root = None
+        self.empty_brush = QBrush(QColor("#808080"))
         for column, width in enumerate((300, 130, 90, 60)):
             self.setColumnWidth(column, width)
 
@@ -336,7 +336,7 @@ class ContentTree(QTreeWidget):
             item.setIcon(0, self.group_icon)
             if node.value.startswith("empty"):
                 for column in range(len(self.COLUMNS)):
-                    item.setForeground(column, self.palette().placeholderText())
+                    item.setForeground(column, self.empty_brush)
         else:
             item = QTreeWidgetItem([node.name, node.dtype, shape_text(node.shape), node.units, short(node.value)])
             item.setIcon(0, self.field_icon)
@@ -393,7 +393,7 @@ class ContentTree(QTreeWidget):
         menu.exec(self.viewport().mapToGlobal(position))
 
 
-def details_html(path, node):
+def details_html(path, node, muted="#808080"):
     """Everything about one item: path, type, value or statistics, and all attributes."""
     rows = []
     if node.is_group:
@@ -423,14 +423,15 @@ def details_html(path, node):
         except Exception as error:
             value = f"could not be read: {error}"
     out = [f"<p><b>{html.escape(node.path)}</b></p><table cellspacing=0 cellpadding=2>"]
-    out += [f"<tr><td style='color:#666;padding-right:12px'>{html.escape(k)}</td><td>{html.escape(v)}</td></tr>" for k, v in rows]
+    out += [f"<tr><td style='color:{muted};padding-right:12px'>{html.escape(k)}</td><td>{html.escape(v)}</td></tr>"
+            for k, v in rows]
     out.append("</table>")
     if value:
         tag = "pre" if "\n" in value or len(value) > 120 else "p"
-        out.append(f"<p style='color:#666;margin-bottom:2px'>Value</p><{tag} style='white-space:pre-wrap'>{html.escape(value)}</{tag}>")
+        out.append(f"<p style='color:{muted};margin-bottom:2px'>Value</p><{tag} style='white-space:pre-wrap'>{html.escape(value)}</{tag}>")
     attrs = {k: v for k, v in node.attrs.items()}
     if attrs:
-        out.append("<p style='color:#666;margin-bottom:2px'>Attributes</p><table cellspacing=0 cellpadding=2>")
+        out.append(f"<p style='color:{muted};margin-bottom:2px'>Attributes</p><table cellspacing=0 cellpadding=2>")
         out += [f"<tr><td style='padding-right:12px'><code>@{html.escape(k)}</code></td><td>{html.escape(short(v, 200))}</td></tr>"
                 for k, v in attrs.items()]
         out.append("</table>")
@@ -439,6 +440,35 @@ def details_html(path, node):
 
 # -- window
 
+# Rules for the parts of this window, added to the theme. Same fields as vs_theme.STYLE.
+EXTRA_STYLE = """
+#panelTitle { background: %(frame)s; padding: 6px 8px; border: 1px solid %(border)s; border-bottom: 2px solid %(accent)s; }
+#addressBar { background: %(field)s; border: 1px solid %(field_border)s; }
+#toolWindow #crumb { color: %(text)s; }
+#crumb:hover { background: %(hover)s; }
+#toolWindow QTreeView { border-top: 1px solid %(border)s; alternate-background-color: %(frame)s; }
+#toolWindow QLabel#info { padding: 4px 2px 0 2px; }
+QTextBrowser { background: %(panel)s; border: none; }
+QHeaderView::up-arrow { image: url("%(icons)s/up.svg"); width: 9px; height: 9px; subcontrol-position: center right; }
+QHeaderView::down-arrow { image: url("%(icons)s/down.svg"); width: 9px; height: 9px; subcontrol-position: center right; }
+"""
+
+
+def tool_window(*widgets, margins=6):
+    """A panel in the style of a Visual Studio tool window, holding the widgets one below the other."""
+    frame = QFrame()
+    frame.setObjectName("toolWindow")
+    layout = QVBoxLayout(frame)
+    layout.setContentsMargins(margins, margins, margins, margins)
+    layout.setSpacing(6)
+    for widget in widgets:
+        if isinstance(widget, QHBoxLayout):
+            layout.addLayout(widget)
+        else:
+            layout.addWidget(widget)
+    return frame
+
+
 class Browser(QMainWindow):
     def __init__(self, start=None):
         super().__init__()
@@ -446,6 +476,7 @@ class Browser(QMainWindow):
         self.settings = QSettings("nexus-snom", "nexus_browser")
         self.file_path = None
         self.root = None
+        self.colors = THEMES["Dark"]
 
         start = pathlib.Path(start).expanduser().resolve() if start else None
         folder = str(start.parent if start and start.is_file() else start or self.settings.value("folder", os.getcwd()))
@@ -453,37 +484,60 @@ class Browser(QMainWindow):
             folder = os.path.expanduser("~")
         self.folder = folder
 
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.splitter.setChildrenCollapsible(False)
-        self.setCentralWidget(self.splitter)
+        self.explorer = self.add_dock("Explorer", self.explorer_panel(folder), Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.setCentralWidget(self.content_panel())
+        self.details_dock = self.add_dock("Details", self.details_panel(), Qt.DockWidgetArea.BottomDockWidgetArea)
+        # The explorer takes the whole height, the details stay below the content.
+        self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.add_menus()
 
-        # Left: the file browser
-        browser = QWidget()
-        left = QVBoxLayout(browser)
-        left.setContentsMargins(8, 8, 4, 8)
-        left.setSpacing(6)
+        self.status = QLabel("No file opened")
+        self.status_right = QLabel()
+        self.statusBar().addWidget(self.status, 1)
+        self.statusBar().addPermanentWidget(self.status_right)
+        self.statusBar().setSizeGripEnabled(False)
+
+        self.resize(1300, 820)
+        self.resizeDocks([self.explorer], [430], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.details_dock], [230], Qt.Orientation.Vertical)
+        if self.settings.value("geometry"):
+            self.restoreGeometry(self.settings.value("geometry"))
+        if self.settings.value("state"):
+            self.restoreState(self.settings.value("state"))
+        theme = self.settings.value("theme", "Dark")
+        self.set_theme(theme if theme in THEMES else "Dark")
+
+        self.jump_to_folder(folder)
+        if start and start.is_file():
+            self.open_file(str(start))
+            self.select_in_tree(str(start))
+        self.update_status()
+
+    # -- layout
+    def add_dock(self, title, widget, area):
+        dock = QDockWidget(title, self)
+        dock.setObjectName(title)
+        dock.setWidget(widget)
+        self.addDockWidget(area, dock)
+        return dock
+
+    def explorer_panel(self, folder):
         bar = QHBoxLayout()
+        bar.setSpacing(6)
         self.address = AddressBar()
-        self.address.setMinimumSize(QSize(100, 30))
+        self.address.setMinimumSize(QSize(100, 28))
         self.address.setSizePolicy(Policy.Expanding, Policy.Fixed)
         self.address.directoryClicked.connect(self.jump_to_folder)
         bar.addWidget(self.address)
-        browse = QPushButton(" ... ")
+        browse = QPushButton("...")
         browse.setAutoDefault(False)
         browse.setToolTip("Choose a folder")
         browse.clicked.connect(self.browse_folder)
         bar.addWidget(browse)
-        self.panel_button = QToolButton()
-        self.panel_button.setAutoRaise(True)
-        self.panel_button.setCheckable(True)
-        self.panel_button.toggled.connect(self.set_content_visible)
-        bar.addWidget(self.panel_button)
-        left.addLayout(bar)
 
         self.filter_files = QLineEdit()
         self.filter_files.setPlaceholderText("Enter a string to filter files...")
         self.filter_files.setClearButtonEnabled(True)
-        left.addWidget(self.filter_files)
 
         self.tree = QTreeView()
         self.tree.setSizePolicy(Policy.Expanding, Policy.Expanding)
@@ -501,66 +555,96 @@ class Browser(QMainWindow):
         self.tree.selectionModel().currentChanged.connect(self.on_file_selected)
         self.tree.doubleClicked.connect(self.on_double_click)
         self.filter_files.textChanged.connect(lambda t: self.proxy.set_name_filter(t.strip()))
-        left.addWidget(self.tree)
 
-        info_box = QGroupBox("Info")
-        info_layout = QVBoxLayout(info_box)
         self.info = QLabel("No file opened.")
+        self.info.setObjectName("info")
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        info_layout.addWidget(self.info)
-        left.addWidget(info_box)
-        self.splitter.addWidget(browser)
+        return tool_window(bar, self.filter_files, self.tree, self.info)
 
-        # Right of it: the content of the file
-        self.content_panel = QSplitter(Qt.Orientation.Vertical)
-        self.content_panel.setChildrenCollapsible(False)
-        content_box = QGroupBox("Content")
-        content_layout = QVBoxLayout(content_box)
+    def content_panel(self):
+        title = QLabel("Content")
+        title.setObjectName("panelTitle")
         self.filter_content = QLineEdit()
         self.filter_content.setPlaceholderText("Filter groups and fields by name or value...")
         self.filter_content.setClearButtonEnabled(True)
-        content_layout.addWidget(self.filter_content)
         self.content = ContentTree()
         self.content.currentItemChanged.connect(self.on_item_selected)
         self.filter_content.textChanged.connect(self.content.apply_filter)
-        content_layout.addWidget(self.content)
-        self.content_panel.addWidget(content_box)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(title)
+        layout.addWidget(tool_window(self.filter_content, self.content))
+        return panel
 
-        details_box = QGroupBox("Details")
-        details_layout = QVBoxLayout(details_box)
+    def details_panel(self):
         self.details = QTextBrowser()
         self.details.setOpenLinks(False)
         self.details.setPlaceholderText("Select a group or field to see its attributes and value.")
-        details_layout.addWidget(self.details)
-        self.content_panel.addWidget(details_box)
-        self.content_panel.setStretchFactor(0, 3)
-        self.content_panel.setStretchFactor(1, 1)
-        self.splitter.addWidget(self.content_panel)
-        self.splitter.setStretchFactor(0, 0)
-        self.splitter.setStretchFactor(1, 1)
+        return tool_window(self.details, margins=2)
 
-        self.resize(1300, 800)
-        self.splitter.setSizes([430, 870])
-        if self.settings.value("geometry"):
-            self.restoreGeometry(self.settings.value("geometry"))
-        if self.settings.value("splitter"):
-            self.splitter.restoreState(self.settings.value("splitter"))
-        visible = self.settings.value("content_visible", True)
-        visible = visible if isinstance(visible, bool) else str(visible).lower() == "true"
-        self.panel_button.setChecked(visible)
-        self.set_content_visible(visible)
+    def add_menus(self):
+        file_menu = self.menuBar().addMenu("&File")
+        file_menu.addAction("Open &Folder...", self.browse_folder, QKeySequence.StandardKey.Open)
+        file_menu.addAction("Open F&ile...", self.browse_file)
+        file_menu.addSeparator()
+        file_menu.addAction("E&xit", self.close, QKeySequence.StandardKey.Quit)
+        view_menu = self.menuBar().addMenu("&View")
+        view_menu.addAction(self.explorer.toggleViewAction())
+        view_menu.addAction(self.details_dock.toggleViewAction())
+        view_menu.addSeparator()
+        view_menu.addAction("Expand All", self.content.expandAll)
+        view_menu.addAction("Collapse All", self.content.collapseAll)
+        view_menu.addSeparator()
+        theme_menu = view_menu.addMenu("Theme")
+        themes = QActionGroup(self)
+        self.theme_actions = {}
+        for name in THEMES:
+            action = theme_menu.addAction(name)
+            action.setCheckable(True)
+            action.triggered.connect(lambda _checked, name=name: self.set_theme(name))
+            themes.addAction(action)
+            self.theme_actions[name] = action
 
-        self.jump_to_folder(folder)
-        if start and start.is_file():
-            self.open_file(str(start))
-            self.select_in_tree(str(start))
+    def set_theme(self, name):
+        self.colors = apply_theme(QApplication.instance(), name, EXTRA_STYLE)
+        self.theme_actions[name].setChecked(True)
+        self.settings.setValue("theme", name)
+        set_dark_title_bar(self, name == "Dark")
+        self.content.empty_brush = QBrush(QColor(self.colors["disabled"]))
+        if self.root is not None:  # draw the greyed entries and the details in the new colours
+            self.content.show_structure(self.root)
+            self.content.apply_filter(self.filter_content.text())
+            self.on_item_selected(self.content.currentItem())
+
+    def update_status(self):
+        bar = self.statusBar()
+        if self.file_path:
+            self.status.setText(self.file_path)
+            items = sum(1 for _ in self.content.all_items())
+            self.status_right.setText(f"{len(self.root.children)} entries  ·  {items} groups and fields")
+        else:
+            self.status.setText("No file opened")
+            self.status_right.setText("")
+        bar.setProperty("state", "connected" if self.file_path else "idle")
+        bar.style().unpolish(bar)
+        bar.style().polish(bar)
 
     # -- folders
     def browse_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Choose a folder", self.folder)
         if folder:
             self.jump_to_folder(folder)
+
+    def browse_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open a NeXus file", self.folder,
+                                              "NeXus files (*.nxs *.nx *.nx5 *.h5 *.hdf5 *.hdf);;All files (*)")
+        if path:
+            self.jump_to_folder(os.path.dirname(path))
+            self.open_file(path)
+            self.select_in_tree(path)
 
     def jump_to_folder(self, folder):
         self.folder = folder
@@ -580,11 +664,6 @@ class Browser(QMainWindow):
         if index.isValid():
             self.tree.setCurrentIndex(index)
 
-    def set_content_visible(self, visible):
-        self.content_panel.setVisible(visible)
-        self.panel_button.setArrowType(Qt.ArrowType.RightArrow if visible else Qt.ArrowType.LeftArrow)
-        self.panel_button.setToolTip("Hide the content" if visible else "Show the content")
-
     # -- files
     def on_file_selected(self, index):
         if not index.isValid():
@@ -601,24 +680,25 @@ class Browser(QMainWindow):
             self.content.show_structure(None)
             self.details.clear()
             self.info.setText(f"<b>{html.escape(os.path.basename(path))}</b><br>could not be read: {html.escape(str(error))}")
+            self.update_status()
             return
         self.file_path, self.root = path, root
         self.info.setText(describe_file(path, root))
         self.content.show_structure(root)
         self.content.apply_filter(self.filter_content.text())
-        self.panel_button.setChecked(True)
         self.on_item_selected(self.content.currentItem())
+        self.update_status()
 
     def on_item_selected(self, item, _previous=None):
         if item is None or self.file_path is None:
             self.details.clear()
             return
-        self.details.setHtml(details_html(self.file_path, item.data(0, Qt.ItemDataRole.UserRole)))
+        node = item.data(0, Qt.ItemDataRole.UserRole)
+        self.details.setHtml(details_html(self.file_path, node, self.colors["muted"]))
 
     def closeEvent(self, event):
         self.settings.setValue("geometry", self.saveGeometry())
-        self.settings.setValue("splitter", self.splitter.saveState())
-        self.settings.setValue("content_visible", self.panel_button.isChecked())
+        self.settings.setValue("state", self.saveState())
         super().closeEvent(event)
 
 

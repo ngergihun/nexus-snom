@@ -122,7 +122,8 @@ Optical amplitudes have no unit, because the exports give none. Section 2 of `DO
 - `neasnom_nexus.py`: the converter, also usable as a Python module
 - `convert_and_list.py`: converts a neaspec folder or file and writes an HTML report with all parameters and plots of all measured data
 - `converter_app.py`: a window to choose a location folder or file(s), convert them and optionally write the report. With "Choose Project Folder", every subfolder is converted as a session of its own, one `.nxs` each. Start it with `python converter_app.py`
-- `nexus_browser.py` (work in progress): a file browser for NeXus files. On the left the folders, showing only NeXus files; next to it the groups and fields of the selected file with class, type, shape, unit and value; below the attributes and the full value of the selected item. Start it with `python nexus_browser.py [folder or file]`
+- `nexus_browser.py` (work in progress): a file browser for NeXus files. On the left the folders, showing only NeXus files; next to it the groups and fields of the selected file with class, type, shape, unit and value; below the attributes and the full value of the selected item. Dark and light theme (View > Theme). Start it with `python nexus_browser.py [folder or file]`
+- `vs_theme.py`: the dark and light Visual Studio style of the browser
 - `NXsnom.nxdl.xml`: definition of the scan entries (own draft, not an official NeXus definition)
 - `NXnanoftir.nxdl.xml`: definition of the point, line scan and hyperspectral entries (own draft)
 - `plot_session.py`: preview figure, and an example of reading a file
