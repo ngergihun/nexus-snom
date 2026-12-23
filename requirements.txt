@@ -3,3 +3,6 @@ numpy
 pillow
 matplotlib
 pytest
+# for nexus_browser.py: qtpy with one Qt binding (PySide6, PyQt6 or PyQt5)
+qtpy
+PySide6
