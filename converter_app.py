@@ -1,6 +1,6 @@
 """A window to turn a neaspec folder or file(s) into a NeXus file, styled like the dark theme of VS Code.
 
-    python snom_app.py
+    python converter_app.py
 
 Choose a location folder (a session, or the folder of one measurement) or one or more files
 (Interferograms.txt, Spectra.txt, the .txt of a scan, .gsf images, an overview .png),

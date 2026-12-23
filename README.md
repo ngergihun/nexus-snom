@@ -7,7 +7,7 @@ Stores a neaspec s-SNOM / nano-FTIR session in one NeXus (HDF5) file.
 ```
 pip install -r requirements.txt
 
-python snom_app.py        # a window: choose a folder, files or a whole project, then Convert
+python converter_app.py   # a window: choose a folder, files or a whole project, then Convert
 
 python neasnom_nexus.py "/path/to/session folder" -o converted/session.nxs --timezone Europe/Vienna --overview-pixel-size 0.2476
 python plot_session.py converted/session.nxs -o preview.png
@@ -120,7 +120,7 @@ Optical amplitudes have no unit, because the exports give none. Section 2 of `DO
 - `DOCUMENTATION.md`: file structure, converter and limitations in detail
 - `neasnom_nexus.py`: the converter, also usable as a Python module
 - `convert_and_list.py`: converts a neaspec folder or file and writes an HTML report with all parameters and plots of all measured data
-- `snom_app.py`: a window to choose a location folder or file(s), convert them and optionally write the report. With "Choose Project Folder", every subfolder is converted as a session of its own, one `.nxs` each. Start it with `python snom_app.py`
+- `converter_app.py`: a window to choose a location folder or file(s), convert them and optionally write the report. With "Choose Project Folder", every subfolder is converted as a session of its own, one `.nxs` each. Start it with `python converter_app.py`
 - `NXsnom.nxdl.xml`: definition of the scan entries (own draft, not an official NeXus definition)
 - `NXnanoftir.nxdl.xml`: definition of the point, line scan and hyperspectral entries (own draft)
 - `plot_session.py`: preview figure, and an example of reading a file
