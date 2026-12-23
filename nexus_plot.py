@@ -9,6 +9,10 @@ What is shown depends on the selected field (a group shows its default signal):
   A click on a pixel shows its spectrum or its interferograms.
 - The overview picture: the image, as the picture was taken.
 
+Several selected items (Ctrl/⌘- or Shift-click in the content tree): the image shows the current one,
+the line plot the same row or pixel of all of them, with a legend, e.g. the spectra of several nanoFTIR
+entries. Items with another x axis, unit or number of axes are left out, as the title says.
+
 Image: mouse wheel zooms, dragging moves, double-click shows everything again, the arrow keys move the
 chosen row or pixel. Right-click for the colormap.
 
@@ -642,6 +646,7 @@ class LinePlot(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.colors = {"editor": "#1e1e1e", "text": "#f1f1f1", "axis": "#b0b0b0", "muted": "#a0a0a0", "curve": "#4fc3f7"}
         self.last = None
+        self.legend = None
         self.limits = {"x": None, "y": None}  # fixed axis limits, None: automatic
         self.curve_colormap = DISTINCT_COLORS
         if pg is None:
@@ -655,6 +660,19 @@ class LinePlot(QWidget):
             self.plot.getAxis(axis).enableAutoSIPrefix(False)  # keep cm⁻¹, µm and rad as written
         # Automatic y scaling fits the data inside the visible x range, so fixing x rescales y to it.
         self.plot.getViewBox().setAutoVisible(y=True)
+        # pyqtgraph makes the plot at least as wide as its title, and then keeps it so, past the edge of
+        # the widget, when the title gets shorter. Let the title be cut at the sides instead.
+        title = self.plot.getPlotItem().titleLabel
+        update_min = title.updateMin
+
+        def title_min():
+            update_min()
+            title.setMinimumWidth(0)
+            title._sizeHint[Qt.SizeHint.MinimumSize] = (0, title._sizeHint[Qt.SizeHint.MinimumSize][1])
+            title.updateGeometry()
+        title.updateMin = title_min
+        self.legend = self.plot.addLegend(offset=(-12, 10), labelTextSize="8pt", verSpacing=-4)
+        self.legend.setVisible(False)
         layout.addWidget(self.plot)
         self.clear("")
 
@@ -666,6 +684,11 @@ class LinePlot(QWidget):
         for axis in ("bottom", "left"):
             self.plot.getAxis(axis).setPen(colors["axis"])
             self.plot.getAxis(axis).setTextPen(colors["text"])
+        background = QColor(colors["editor"])
+        background.setAlpha(210)
+        self.legend.setBrush(pg.mkBrush(background))
+        self.legend.setPen(pg.mkPen(colors["border"]))
+        self.legend.setLabelTextColor(colors["text"])
         if self.last:
             self.show_curves(*self.last, rescale=False)
 
@@ -674,9 +697,14 @@ class LinePlot(QWidget):
         if self.plot is None:
             return
         self.plot.clear()
+        self.legend.clear()
+        self.legend.setVisible(False)
         self.plot.setLabel("bottom", "")
         self.plot.setLabel("left", "")
-        self.plot.setTitle(message, color=self.colors["muted"], size="10pt")
+        self.set_title(message, self.colors["muted"])
+
+    def set_title(self, title, color):
+        self.plot.setTitle(title, color=color, size="10pt")
 
     def curve_colors(self, count):
         if count == 1:
@@ -686,16 +714,36 @@ class LinePlot(QWidget):
         return colormap_colors(self.curve_colormap, count)
 
     def show_curves(self, curves, x_label, x_unit, y_label, y_unit, title, rescale=True):
-        """curves: [(x, y)]. One curve gets the theme colour, several the colours chosen in the sidebar."""
+        """curves: [(x, y)] or [(x, y, name)]. One curve gets the theme colour, several the colours chosen
+        in the sidebar. With several names (several selected items) each name gets a colour and a line in
+        the legend; the unnamed curves after a named one are drawn in its colour."""
         self.last = (curves, x_label, x_unit, y_label, y_unit, title)
         if self.plot is None:
             return
         self.plot.clear()
-        self.plot.setTitle(title, color=self.colors["text"], size="10pt")
+        self.legend.clear()
+        self.legend.setColumnCount(1)
+        self.set_title(title, self.colors["text"])
         self.plot.setLabel("bottom", x_label, units=x_unit or None)
         self.plot.setLabel("left", y_label, units=y_unit or None)
-        for (x, y), color in zip(curves, self.curve_colors(len(curves))):
-            self.plot.plot(x, y, pen=pg.mkPen(color, width=2 if len(curves) == 1 else 1), connect="finite")
+        names = [curve[2] if len(curve) > 2 else None for curve in curves]
+        count = sum(1 for name in names if name)
+        if count > 1:
+            item_colors, index, colors = self.curve_colors(count), 0, []
+            for name in names:
+                index += 1 if name else 0
+                colors.append(item_colors[max(index - 1, 0)])
+            width = 1.5
+        else:
+            colors, width = self.curve_colors(len(curves)), 2 if len(curves) == 1 else 1
+        for curve, name, color in zip(curves, names, colors):
+            self.plot.plot(curve[0], curve[1], pen=pg.mkPen(color, width=width), connect="finite",
+                           name=name if count > 1 and name else None)
+        # A long legend gets columns of LEGEND_ROWS; with too many items it would hide the curves.
+        columns = math.ceil(count / LEGEND_ROWS)
+        self.legend.setColumnCount(max(columns, 1))
+        self.legend.setOffset(self.legend.opts["offset"])  # place it again, now that it has its size
+        self.legend.setVisible(1 < count and columns <= 4)
         self.apply_limits(rescale_unlocked=rescale)
 
     def set_curve_colormap(self, name):
@@ -1017,7 +1065,10 @@ class PlotPanel(QSplitter):
         self.setStretchFactor(0, 3)
         self.setStretchFactor(1, 2)
         self.data = None
-        self.source = None  # (file, item) shown
+        self.source = None  # (file, selected items, current item) shown
+        self.items = []  # (legend label, read_plot data) of the selected items that can be plotted
+        self.main = None  # the one of them in the image
+        self.cache = {}
         self.choice = {"group": None, "channel": None}  # chosen in the sidebar, kept for the next entries
         self.colors = None
         self.image.pixel_selected.connect(self.show_pixel)
@@ -1069,6 +1120,7 @@ class PlotPanel(QSplitter):
 
     def clear(self, message="Select a field to plot"):
         self.data = None
+        self.items = []
         self.image.clear(message)
         self.line.clear("")
 
@@ -1090,33 +1142,71 @@ class PlotPanel(QSplitter):
         and entries that have it; the others show their signal."""
         self.choice.update({k: v for k, v in choice.items() if v})
         if self.source:
-            self.show_item(*self.source)
+            self.show_items(*self.source)
 
     def show_item(self, path, item_path):
-        """Plot an item. For an entry or a data group: the channel chosen in the sidebar."""
-        self.source = (path, item_path)
+        """Plot one item. For an entry or a data group: the channel chosen in the sidebar."""
+        self.show_items(path, [item_path], item_path)
+
+    def target(self, h, item_path):
+        """The field to plot for an item, and the data groups and channels the sidebar offers for it."""
+        choices = data_choices(h, item_path)
+        if choices is None:
+            return item_path, None
+        groups, default = choices
+        group = self.choice["group"] if self.choice["group"] in groups else default
+        channels, signal = channel_names(h[groups[group]])
+        channel = self.choice["channel"] if self.choice["channel"] in channels else signal
+        target = f"{groups[group]}/{channel}" if channel else groups[group]
+        return target, (list(groups), group, channels, channel)
+
+    def read(self, path, target):
+        """read_plot, kept for the items of the selection: adding an item to it does not read the others again."""
+        key = (path, os.path.getmtime(path), target)
+        if key not in self.cache:
+            try:
+                self.cache[key] = read_plot(path, target)
+            except Exception as error:
+                self.cache[key] = {"message": f"Could not be read: {error}"}
+        return key, self.cache[key]
+
+    def show_items(self, path, item_paths, current=None):
+        """Plot the selected items: the image shows the current one, the line plot the lines of all of them
+        (at the same row or pixel), so that several spectra or interferograms can be compared."""
+        item_paths = list(item_paths)
+        if not item_paths:
+            self.source = None
+            return self.clear()
+        current = current if current in item_paths else item_paths[0]
+        self.source = (path, item_paths, current)
         try:
             with h5py.File(path, "r") as h:
-                choices = data_choices(h, item_path)
-                if choices is None:
-                    self.set_channel_choices(None)
-                    target = item_path
-                else:
-                    groups, default = choices
-                    group = self.choice["group"] if self.choice["group"] in groups else default
-                    channels, signal = channel_names(h[groups[group]])
-                    channel = self.choice["channel"] if self.choice["channel"] in channels else signal
-                    self.set_channel_choices((list(groups), group, channels, channel))
-                    target = f"{groups[group]}/{channel}" if channel else groups[group]
+                resolved = [self.target(h, item_path) for item_path in item_paths]
+                titles = [entry_title(h, target) for target, _ in resolved]
         except Exception as error:
             return self.clear(f"Could not be read: {error}")
-        self.show_field(path, target)
+        # The sidebar offers the channels of the current item, else of the first entry or group selected.
+        offered = resolved[item_paths.index(current)][1]
+        if offered is None:
+            offered = next((choices for _, choices in resolved if choices is not None), None)
+        self.set_channel_choices(offered)
 
-    def show_field(self, path, item_path):
-        try:
-            data = read_plot(path, item_path)
-        except Exception as error:
-            return self.clear(f"Could not be read: {error}")
+        targets = [target for target, _ in resolved]
+        labels = curve_labels(targets, titles)
+        keys, items = [], []
+        for target, label in zip(targets, labels):
+            key, data = self.read(path, target)
+            keys.append(key)
+            items.append((label, data))
+        self.cache = {key: self.cache[key] for key in keys}  # keep only the selection
+        main = items[item_paths.index(current)]
+        if "message" in main[1]:  # the current item has nothing to plot: show the first one that has
+            main = next((item for item in items if "message" not in item[1]), main)
+        self.items = [item for item in items if "message" not in item[1]] if "message" not in main[1] else []
+        self.main = main
+        self.show_field(main[1])
+
+    def show_field(self, data):
         if "message" in data:
             return self.clear(data["message"])
         self.data = data
@@ -1132,9 +1222,10 @@ class PlotPanel(QSplitter):
             self.line.clear("The picture has no line plot")
             return
         if values.ndim == 1:
-            self.image.clear(f"{name} has one dimension: it is in the line plot below")
-            x, x_label, x_unit = self.x_values(np.arange(values.size))
-            self.line.show_curves([(x, values)], x_label, x_unit, name, self.y_unit(), name)
+            others = len(self.items) - 1
+            self.image.clear(f"{name} has one dimension: it is in the line plot below" if others < 1 else
+                             f"{name} of {len(self.items)} items has one dimension: they are in the line plot below")
+            self.update_line(0, 0)
             return
         area = data.get("area")
         rows, columns = values.shape[:2]
@@ -1162,54 +1253,137 @@ class PlotPanel(QSplitter):
             labels, equal = (x_label, first.capitalize()), False
         middle = (rows // 2,) if mode == "row" and area else (0,) if mode == "row" else (rows // 2, columns // 2)
         title = name + ("" if values.ndim == 2 else f"  (mean over {' × '.join(map(str, values.shape[2:]))})")
+        if len(self.items) > 1:
+            title = f"{title}  ·  {self.main[0].split(' · ')[0]}"  # its entry; the field is in the title
         self.image.set_image(image, extent, labels, title, unit, data["kind"], equal_aspect=equal,
                              mode=mode, selection=middle)
         selection = self.image.selection
         self.show_pixel(selection[0], selection[1] if len(selection) == 2 else 0)
 
-    def y_unit(self):
-        unit = self.data["unit"]
-        return unit or ("a.u." if self.data["kind"] == "amplitude" else "")
-
-    def x_values(self, index, row=None):
-        """x of the curves: the field's last axis (all of it, or the part of a row or pixel), else the index."""
-        x_axis = self.data["x_axis"]
-        if x_axis is None:
-            return index, "Index", ""
-        values, label, unit = x_axis
-        if values.shape == self.data["values"].shape and row is not None:
-            values = values[row]
-        return values, label, unit
-
     def show_pixel(self, row, column):
         """Show a row of a 2D field, or the data of one pixel of a map, in the line plot."""
         if self.data is None or self.data["rgb"]:
             return
-        values, name = self.data["values"], self.data["name"]
-        area = self.data.get("area")
-        if values.ndim == 2:
-            curve = values[row]
-            if area:
-                x0, x1 = area[0], area[1]
-                step = (x1 - x0) / curve.size
-                x, x_label, x_unit = x0 + step * (np.arange(curve.size) + 0.5), "X", "µm"
-            else:
-                x, x_label, x_unit = self.x_values(np.arange(curve.size), row)
-            where = self.row_text(row, values.shape[0])
-            self.line.show_curves([(x, curve)], x_label, x_unit, name, self.y_unit(), f"{name}, {where}")
-            return
-        part = values[row, column]
-        x, x_label, x_unit = self.x_values(np.arange(part.shape[-1]), (row, column))
-        curves = part.reshape(-1, part.shape[-1])[:50]
-        xs = np.broadcast_to(x, part.shape).reshape(-1, part.shape[-1])[:50]
-        extra = f", {part.reshape(-1, part.shape[-1]).shape[0]} curves" if curves.shape[0] > 1 else ""
-        self.line.show_curves(list(zip(xs, curves)), x_label, x_unit, name, self.y_unit(),
-                              f"{name}, pixel row {row}, column {column}{extra}")
+        self.update_line(row, column)
 
-    def row_text(self, row, rows):
-        first = self.data["axes"][0] if self.data["axes"] and self.data["axes"][0] != "." else "row"
-        if self.data.get("area"):
-            e = self.data["area"]
-            y = e[2] + (row + 0.5) * (e[3] - e[2]) / rows
-            return f"row {row} (y = {y:.3f} µm)"
-        return f"{first} {row}"
+    def update_line(self, row, column):
+        """The line plot: the row or pixel of the current item, and the same row or pixel of the other
+        selected items that have the same kind of data (same number of axes, same x axis and unit)."""
+        main = self.data
+        found = curves_of(main, row, column)
+        if found is None:
+            return self.line.clear("")
+        curves, x_label, x_unit, where = found
+        name, y_unit = main["name"], y_unit_of(main)
+        title = f"{name}, {where}" if where else name
+        if len(self.items) < 2:
+            self.line.show_curves(curves, x_label, x_unit, name, y_unit, title)
+            return
+        named, skipped, capped, shown = [], 0, 0, []
+        for label, data in self.items:
+            found = None
+            if data["values"].ndim == main["values"].ndim and y_unit_of(data) == y_unit:
+                found = curves_of(data, row, column)
+            if found is None or found[1:3] != (x_label, x_unit):
+                skipped += 1
+                continue
+            shown.append(data["name"])
+            for index, (x, y) in enumerate(found[0]):
+                if len(named) >= MAX_CURVES:
+                    capped += 1
+                    break
+                named.append((x, y, label if index == 0 else None))
+        notes = [f"{len(shown)} of {len(self.items)} items, the others have other axes or units"
+                 if skipped else f"{len(shown)} items"]
+        if capped:
+            notes.append(f"first {MAX_CURVES} curves")
+        channels = list(dict.fromkeys(shown))
+        y_label = ", ".join(channels) if len(channels) <= 3 else "Signal"
+        self.line.show_curves(named, x_label, x_unit, y_label, y_unit, f"{title}  ({', '.join(notes)})")
+
+
+MAX_CURVES = 100  # curves of all selected items together in the line plot
+LEGEND_ROWS = 8  # the legend gets a column for every 8 items, and is left out past 4 columns
+
+
+def entry_title(h, path):
+    """The title of the entry an item belongs to, else the entry's name."""
+    entry = h[path.split("/")[1]]
+    title = entry.get("title")
+    if isinstance(title, h5py.Dataset) and title.shape == ():
+        value = text(title[()]).strip()
+        if value:
+            return value
+    return entry.name[1:]
+
+
+def curve_labels(targets, titles):
+    """Legend labels of the selected items: their entry titles without the part all of them share, as
+    "s1-dark" for "sample-name-s1-dark", and the data group and channel when these differ between items."""
+    def common_part(names):
+        prefix = os.path.commonprefix(names)
+        if len(names) < 2 or prefix in names:
+            return 0
+        cut = max(prefix.rfind(sep) for sep in "-_ ")  # back to a separator, so "s10" and "s11" keep their "s1"
+        return cut + 1
+    entries = [target.split("/")[1] for target in targets]
+    unique_titles = len(set(titles)) == len(set(entries))
+    names = titles if unique_titles else entries
+    cut = common_part(sorted(set(names)))
+    labels = [name[cut:] or name for name in names]
+    rests = ["/".join(target.split("/")[2:]) for target in targets]
+    if len(set(rests)) > 1:
+        labels = [f"{label} · {rest}" if rest else label for label, rest in zip(labels, rests)]
+    return labels
+
+
+def y_unit_of(data):
+    return data["unit"] or ("a.u." if data["kind"] == "amplitude" else "")
+
+
+def x_values(data, index, row=None):
+    """x of the curves: the field's last axis (all of it, or the part of a row or pixel), else the index."""
+    x_axis = data["x_axis"]
+    if x_axis is None:
+        return index, "Index", ""
+    values, label, unit = x_axis
+    if values.shape == data["values"].shape and row is not None:
+        values = values[row]
+    return values, label, unit
+
+
+def row_text(data, row, rows):
+    if data.get("area"):
+        e = data["area"]
+        y = e[2] + (row + 0.5) * (e[3] - e[2]) / rows
+        return f"row {row} (y = {y:.3f} µm)"
+    first = data["axes"][0] if data["axes"] and data["axes"][0] != "." else "row"
+    return f"{first} {row}"
+
+
+def curves_of(data, row=0, column=0):
+    """The curves of an item at a row (2D) or pixel (3D, 4D): ([(x, y)], x label, x unit, where),
+    or None when the item has no such row or pixel."""
+    values = data["values"]
+    if values.ndim == 1:
+        x, x_label, x_unit = x_values(data, np.arange(values.size))
+        return [(x, values)], x_label, x_unit, ""
+    if row >= values.shape[0]:
+        return None
+    if values.ndim == 2:
+        curve = values[row]
+        area = data.get("area")
+        if area:
+            step = (area[1] - area[0]) / curve.size
+            x, x_label, x_unit = area[0] + step * (np.arange(curve.size) + 0.5), "X", "µm"
+        else:
+            x, x_label, x_unit = x_values(data, np.arange(curve.size), row)
+        return [(x, curve)], x_label, x_unit, row_text(data, row, values.shape[0])
+    if column >= values.shape[1]:
+        return None
+    part = values[row, column]
+    x, x_label, x_unit = x_values(data, np.arange(part.shape[-1]), (row, column))
+    every = part.reshape(-1, part.shape[-1])
+    xs = np.broadcast_to(x, part.shape).reshape(-1, part.shape[-1])
+    extra = f", {every.shape[0]} curves" if every.shape[0] > 1 else ""
+    return list(zip(xs[:50], every[:50])), x_label, x_unit, f"pixel row {row}, column {column}{extra}"

@@ -6,7 +6,8 @@
 Left: the folders, with only the NeXus files in them. Right of it: the content of the selected file,
 with the NeXus class, type, shape, unit and value of every group and field. Below: the attributes and
 the full value of the selected item. On the right: an image and a line plot of the selected item
-(see nexus_plot.py).
+(see nexus_plot.py). Ctrl/⌘-click and Shift-click select several items, e.g. several nanoFTIR entries,
+whose spectra or interferograms the line plot then shows together.
 
 Needs Qt for Python: PySide6, PyQt6 or PyQt5, through qtpy. The look is the Visual Studio theme of
 vs_theme.py, dark or light (View > Theme).
@@ -20,7 +21,7 @@ from dataclasses import dataclass, field
 
 import h5py
 import numpy as np
-from qtpy.QtCore import QDir, QSettings, QSize, QSortFilterProxyModel, Qt, Signal
+from qtpy.QtCore import QDir, QSettings, QSize, QSortFilterProxyModel, Qt, QTimer, Signal
 from qtpy.QtGui import QAction, QActionGroup, QBrush, QColor, QGuiApplication, QKeySequence
 from qtpy.QtWidgets import (
     QApplication,
@@ -297,7 +298,7 @@ class ContentTree(QTreeWidget):
         self.setHeaderLabels(self.COLUMNS)
         self.setUniformRowHeights(True)
         self.setAlternatingRowColors(True)
-        self.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
+        self.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)  # Ctrl/⌘- and Shift-click: several items
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self.context_menu)
         header = self.header()
@@ -315,8 +316,9 @@ class ContentTree(QTreeWidget):
             self.setColumnWidth(column, width)
 
     def show_structure(self, root):
-        """Fill the tree. Groups that were open stay open, and the same item stays selected."""
+        """Fill the tree. Groups that were open stay open, and the same items stay selected."""
         expanded = {item.data(0, Qt.ItemDataRole.UserRole).path for item in self.all_items() if item.isExpanded()}
+        selected = set(self.selected_paths())
         current = self.currentItem()
         current = current.data(0, Qt.ItemDataRole.UserRole).path if current else None
         # Quiet while refilling: the window shows the selected item once, afterwards.
@@ -334,8 +336,15 @@ class ContentTree(QTreeWidget):
                     item.setExpanded(True)
                 if node.path == current:
                     self.setCurrentItem(item)
+            for item in self.all_items():
+                if item.data(0, Qt.ItemDataRole.UserRole).path in selected:
+                    item.setSelected(True)
         finally:
             self.blockSignals(blocked)
+
+    def selected_paths(self):
+        """Paths of the selected items, in the order of the tree."""
+        return [item.data(0, Qt.ItemDataRole.UserRole).path for item in self.all_items() if item.isSelected()]
 
     def make_item(self, node):
         if node.is_group:
@@ -581,6 +590,13 @@ class Browser(QMainWindow):
         self.filter_content.setClearButtonEnabled(True)
         self.content = ContentTree()
         self.content.currentItemChanged.connect(self.on_item_selected)
+        # The plot follows the selection; selection and current item change one after the other, so wait for both.
+        self.plot_timer = QTimer(self)
+        self.plot_timer.setSingleShot(True)
+        self.plot_timer.setInterval(0)
+        self.plot_timer.timeout.connect(self.update_plot)
+        self.content.itemSelectionChanged.connect(self.plot_timer.start)
+        self.content.currentItemChanged.connect(self.plot_timer.start)
         self.filter_content.textChanged.connect(self.content.apply_filter)
         panel = QWidget()
         layout = QVBoxLayout(panel)
@@ -622,7 +638,7 @@ class Browser(QMainWindow):
 
     def plot_shown(self, visible):
         if visible:
-            self.on_item_selected(self.content.currentItem())
+            self.update_plot()
 
     def set_theme(self, name):
         self.colors = apply_theme(QApplication.instance(), name, EXTRA_STYLE + PLOT_STYLE)
@@ -635,6 +651,7 @@ class Browser(QMainWindow):
             self.content.show_structure(self.root)
             self.content.apply_filter(self.filter_content.text())
             self.on_item_selected(self.content.currentItem())
+            self.update_plot()
 
     def update_status(self):
         bar = self.statusBar()
@@ -705,17 +722,29 @@ class Browser(QMainWindow):
         self.content.show_structure(root)
         self.content.apply_filter(self.filter_content.text())
         self.on_item_selected(self.content.currentItem())
+        self.update_plot()
         self.update_status()
 
     def on_item_selected(self, item, _previous=None):
         if item is None or self.file_path is None:
             self.details.clear()
-            self.plot.clear()
             return
         node = item.data(0, Qt.ItemDataRole.UserRole)
         self.details.setHtml(details_html(self.file_path, node, self.colors["muted"]))
-        if self.plot_dock.isVisible():
-            self.plot.show_item(self.file_path, node.path)
+
+    def update_plot(self):
+        """Plot the selected items: the current one in the image, all of them in the line plot."""
+        self.plot_timer.stop()
+        if not self.plot_dock.isVisible():
+            return
+        paths = self.content.selected_paths() if self.file_path else []
+        if not paths:
+            self.plot.source = None
+            self.plot.clear()
+            return
+        current = self.content.currentItem()
+        current = current.data(0, Qt.ItemDataRole.UserRole).path if current else None
+        self.plot.show_items(self.file_path, paths, current)
 
     def closeEvent(self, event):
         self.settings.setValue("geometry", self.saveGeometry())
