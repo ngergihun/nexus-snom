@@ -62,3 +62,7 @@ Raw files are only read. The `.gwy`, `.html` and `Images` files are not needed: 
 - The preview does not place points on rotated scans, because the direction of a positive angle is not known.
 - The exports give no unit for optical amplitudes and no apodization window.
 - `pynx validate --ignore-undocumented` (pynxtools 0.17.1) accepts all entries if both `.nxdl.xml` files are among its definitions.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
