@@ -16,11 +16,19 @@ entries. Items with another x axis, unit or number of axes are left out, as the 
 Image: mouse wheel zooms, dragging moves, double-click shows everything again, the arrow keys move the
 chosen row or pixel. Right-click for the colormap.
 
+Sidebar of the image, as in the step scan app:
+- Channel: the same choice as in the sidebar of the line plot.
+- Image correction: line levelling (subtract the median of every row) and plane levelling (subtract a
+  fitted plane). They change what is shown, and the rows of a 2D field taken from it; the file is not changed.
+- Colormap and colour scale: the colormap of this kind of channel, the limits of the colour scale, and
+  leaving out the extreme 1 %.
+
 Sidebar of the line plot, as in the step scan app: the channel (and the data group) to plot when an
 entry or a data group is selected, the axis limits, and the colours of several curves.
 """
 import math
 import os
+import warnings
 
 import h5py
 import numpy as np
@@ -28,7 +36,7 @@ from qtpy import API_NAME
 from qtpy.QtCore import QLocale, QPoint, QPointF, QRectF, QSize, Qt, Signal
 from qtpy.QtGui import (QBrush, QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
                         QPolygonF, QRegion)
-from qtpy.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
+from qtpy.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
                             QLabel, QMenu, QPushButton, QSizePolicy, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 os.environ.setdefault("PYQTGRAPH_QT_LIB", API_NAME)  # the same Qt binding as qtpy
@@ -58,6 +66,11 @@ PLOT_STYLE = """
 #plotSidebar QToolButton { border: 1px solid %(field_border)s; border-radius: 3px; background: transparent; }
 #plotSidebar QToolButton:hover { background: %(hover)s; border-color: %(accent)s; }
 #plotSidebar QToolButton:disabled { border-color: %(border)s; }
+#plotSidebar QToolButton:checked { background: %(selection)s; border-color: %(accent)s; }
+#popupTool { border: 1px solid transparent; border-radius: 4px; padding: 2px 8px; background: transparent;
+    color: %(text)s; text-align: left; }
+#popupTool:hover { background: %(hover)s; }
+#popupTool:checked { background: %(selection)s; border-color: %(accent)s; color: %(selection_text)s; }
 QComboBox { background: %(field)s; border: 1px solid %(field_border)s; padding: 3px 6px; }
 QComboBox:hover, QComboBox:focus { border-color: %(accent)s; }
 QComboBox:disabled { background: %(frame)s; border-color: %(border)s; }
@@ -259,7 +272,8 @@ class ImagePanel(QWidget):
         self.kind = "other"
         self.colormaps = dict(DEFAULT_COLORMAPS)
         self.clip = False
-        self.range = None
+        self.range = None  # the colour scale shown
+        self.manual_range = None  # set in the colormap popup; None: from the data
         self.message = "Select a field to plot"
         self.hover = ""
         self._press = None
@@ -278,10 +292,23 @@ class ImagePanel(QWidget):
         self.message, self.title, self.hover = message, "", ""
         self.update()
 
+    def set_manual_range(self, limits):
+        """Fix the colour scale at (low, high), or None to take it from the data again."""
+        self.manual_range = None if limits is None else (float(limits[0]), float(limits[1]))
+        if self.values is not None:
+            self.rebuild()
+
+    def set_clip(self, clip):
+        self.clip, self.manual_range = clip, None
+        if self.values is not None:
+            self.rebuild()
+
     def set_image(self, values, extent, labels, title, unit="", kind="other", equal_aspect=False,
                   y_down=False, mode=None, selection=None, rgb=False):
         same_frame = (self.qimage is not None and self.extent == extent and self.values is not None and not rgb
                       and values.shape[:2] == self.values.shape[:2])
+        if not (same_frame and title == self.title):  # other data: the colour scale from it again
+            self.manual_range = None
         self.values = None if rgb else values
         self.extent, self.labels, self.title, self.unit = extent, labels, title, unit
         self.kind, self.equal_aspect, self.y_down, self.mode = kind, equal_aspect, y_down, mode
@@ -307,7 +334,10 @@ class ImagePanel(QWidget):
         if finite.size == 0:
             self.clear(f"{self.title}: no values")
             return
-        low, high = np.percentile(finite, (1, 99)) if self.clip else (finite.min(), finite.max())
+        if self.manual_range is not None:
+            low, high = self.manual_range
+        else:
+            low, high = np.percentile(finite, (1, 99)) if self.clip else (finite.min(), finite.max())
         self.range = (float(low), float(high))
         lut = colormap_lut(self.colormaps[self.kind])
         if high > low:
@@ -357,10 +387,7 @@ class ImagePanel(QWidget):
     def pixel_at(self, point):
         """(row, column) under a screen point, or None outside the image."""
         shape = self.values.shape if self.values is not None else (self.qimage.height(), self.qimage.width())
-        x, y = self.to_data(point)
-        e = self.extent
-        column = math.floor((x - e[0]) / (e[1] - e[0]) * shape[1])
-        row = math.floor((y - e[2]) / (e[3] - e[2]) * shape[0])
+        row, column = pixel_of(*self.to_data(point), self.extent, shape)
         if self.values is None:  # a picture: row 0 is at the top
             row = shape[0] - 1 - row if not self.y_down else row
         if 0 <= row < shape[0] and 0 <= column < shape[1]:
@@ -404,9 +431,13 @@ class ImagePanel(QWidget):
         painter.restore()
         self.draw_axes(painter, canvas)
         self.draw_colorbar(painter, canvas)
+        # The title may use the width up to the hover text; if it is longer it ends with "…".
+        metrics = painter.fontMetrics()
+        hover = metrics.horizontalAdvance(self.hover) + 16 if self.hover else 0
+        width = max(self.width() - canvas.left() - 12 - hover, 40)
         painter.setPen(QColor(self.colors["text"]))
-        painter.drawText(QRectF(canvas.left(), 6, canvas.width(), 20),
-                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.title)
+        painter.drawText(QRectF(canvas.left(), 6, width, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         metrics.elidedText(self.title, Qt.TextElideMode.ElideRight, int(width)))
         if self.hover:
             painter.setPen(QColor(self.colors["muted"]))
             painter.drawText(QRectF(canvas.left(), 6, self.width() - canvas.left() - 12, 20),
@@ -504,9 +535,10 @@ class ImagePanel(QWidget):
 
     # -- mouse and keys
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.qimage is not None:
-            self._press = (event_position(event), list(self.view))
-            self._dragged = False
+        if event.button() != Qt.MouseButton.LeftButton or self.qimage is None:
+            return
+        self._press = (event_position(event), list(self.view))
+        self._dragged = False
 
     def mouseMoveEvent(self, event):
         position = event_position(event)
@@ -985,6 +1017,110 @@ class CurveColorsPopup(FloatingPanel):
         layout.addRow("Colors", self.box)
 
 
+class ToolButtonsPopup(FloatingPanel):
+    """A column of buttons with text, as the correction popup of the step scan app."""
+
+    def __init__(self, owner, name, tools, checkable=True, exclusive=True):
+        super().__init__(owner, name)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(4)
+        self.buttons = {}
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(exclusive)
+        for tool, label, tip in tools:
+            button = QToolButton()
+            button.setObjectName("popupTool")
+            button.setIconSize(QSize(28, 28))
+            button.setText(label)
+            button.setToolTip(tip)
+            button.setCheckable(checkable)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            button.setMinimumSize(200, 38)
+            layout.addWidget(button)
+            self.buttons[tool] = button
+            if checkable:
+                self.group.addButton(button)
+
+    def apply_theme(self, colors):
+        super().apply_theme(colors)
+        for tool, button in self.buttons.items():
+            button.setIcon(tool_icon(tool, colors))
+
+
+class CorrectionPopup(ToolButtonsPopup):
+    """Line and plane levelling of the image, as in the step scan app."""
+
+    changed = Signal()
+
+    TOOLS = (("line_level", "Line levelling", "Subtract the median of every row of the image"),
+             ("plane_level", "Plane levelling", "Subtract a fitted plane (x and y order 1)"))
+
+    def __init__(self, owner):
+        super().__init__(owner, "correctionPopup", self.TOOLS, exclusive=False)
+        for button in self.buttons.values():
+            button.toggled.connect(lambda _checked: self.changed.emit())
+
+    def corrections(self):
+        return tuple(tool for tool, button in self.buttons.items() if button.isChecked())
+
+
+class ColormapPopup(FloatingPanel):
+    """The colormap and the colour scale of the image, as in the step scan app."""
+
+    colormap_changed = Signal(str)
+    range_changed = Signal(object)  # (low, high), or None: from the data
+    clip_changed = Signal(bool)
+
+    def __init__(self, owner):
+        super().__init__(owner, "colormapPopup")
+        layout = QFormLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setVerticalSpacing(6)
+        self.colormap_box = QComboBox()
+        self.colormap_box.addItems(COLORMAPS)
+        self.colormap_box.setMaxVisibleItems(15)
+        self.colormap_box.setToolTip("For all channels of this kind: amplitudes, phases or the others")
+        self.min_spin, self.max_spin = AxisLimitsPopup.spin(), AxisLimitsPopup.spin()
+        self.clip_box = QCheckBox("Leave out the extreme 1 %")
+        self.clip_box.setToolTip("Colour scale from the 1st to the 99th percentile, so a few extreme values do not hide the rest")
+        auto = QPushButton("Auto")
+        auto.setToolTip("Colour scale from the data again")
+        layout.addRow("Colormap", self.colormap_box)
+        layout.addRow("Min", self.min_spin)
+        layout.addRow("Max", self.max_spin)
+        layout.addRow(self.clip_box)
+        layout.addRow(auto)
+        self.colormap_box.currentTextChanged.connect(self.colormap_changed)
+        self.min_spin.valueChanged.connect(self.emit_range)
+        self.max_spin.valueChanged.connect(self.emit_range)
+        self.clip_box.toggled.connect(self.clip_changed)
+        auto.clicked.connect(lambda: self.range_changed.emit(None))
+
+    def emit_range(self):
+        low, high = self.min_spin.value(), self.max_spin.value()
+        if high > low:
+            self.range_changed.emit((low, high))
+
+    def show_state(self, colormap, limits, clip):
+        """Show the image's colormap and colour scale without changing them."""
+        for widget in (self.colormap_box, self.min_spin, self.max_spin, self.clip_box):
+            widget.blockSignals(True)
+        self.colormap_box.setCurrentText(colormap)
+        self.clip_box.setChecked(clip)
+        for spin in (self.min_spin, self.max_spin):
+            spin.setEnabled(limits is not None)
+        if limits is not None:
+            low, high = limits
+            decimals = max(2, min(9, 3 - math.floor(math.log10(abs(high - low))))) if high != low else 6
+            for spin, value in ((self.min_spin, low), (self.max_spin, high)):
+                spin.setDecimals(decimals)
+                spin.setSingleStep((high - low) / 50 if high > low else 1.0)
+                spin.setValue(value)
+        for widget in (self.colormap_box, self.min_spin, self.max_spin, self.clip_box):
+            widget.blockSignals(False)
+
+
 def tool_icon(tool, colors):
     """The icons of the sidebar buttons, drawn as in the step scan app."""
     pixmap = QPixmap(28, 28)
@@ -1006,6 +1142,27 @@ def tool_icon(tool, colors):
         painter.setPen(QPen(QColor("#f97316"), 1.5, Qt.PenStyle.DashLine))
         painter.drawLine(QPointF(10, 5), QPointF(10, 21))
         painter.drawLine(QPointF(22, 5), QPointF(22, 21))
+    elif tool == "correction":
+        painter.drawLine(QPointF(5, 20), QPointF(23, 8))
+        painter.setBrush(QColor("#f97316"))
+        for x, y in ((8, 11), (12, 21), (16, 12), (20, 19)):
+            painter.drawEllipse(QPointF(x, y), 1.8, 1.8)
+    elif tool == "line_level":
+        for i, y in enumerate((6, 10, 14, 18, 22)):
+            painter.setPen(QPen(QColor("#1d4ed8" if i % 2 == 0 else "#60a5fa"), 2))
+            painter.drawLine(QPointF(5, y), QPointF(23, y))
+    elif tool == "plane_level":
+        gradient = QLinearGradient(QPointF(5, 5), QPointF(23, 23))
+        gradient.setColorAt(0, QColor("#1d4ed8"))
+        gradient.setColorAt(1, QColor("#7dd3fc"))
+        painter.setBrush(gradient)
+        painter.drawRect(QRectF(5, 5, 18, 18))
+    elif tool == "colormap":
+        gradient = QLinearGradient(QPointF(5, 0), QPointF(23, 0))
+        for position, color in ((0, "#440154"), (0.5, "#21918c"), (1, "#fde725")):
+            gradient.setColorAt(position, QColor(color))
+        painter.setBrush(gradient)
+        painter.drawRoundedRect(QRectF(5, 6, 18, 16), 3, 3)
     elif tool == "curve_colors":
         for offset, color in ((0, "#440154"), (5, "#21918c"), (10, "#fde725")):
             painter.setPen(QPen(QColor(color), 2))
@@ -1016,11 +1173,12 @@ def tool_icon(tool, colors):
 
 
 class Sidebar(QFrame):
-    """The column of tool buttons beside the line plot."""
+    """A column of tool buttons, beside the image or the line plot."""
 
-    TOOLS = (("channel", "Channel"), ("axis_limits", "Axis limits"), ("curve_colors", "Colors of several curves"))
+    LINE_TOOLS = (("channel", "Channel"), ("axis_limits", "Axis limits"), ("curve_colors", "Colors of several curves"))
+    IMAGE_TOOLS = (("channel", "Channel"), ("correction", "Image correction"), ("colormap", "Colormap and color scale"))
 
-    def __init__(self, parent=None):
+    def __init__(self, tools=LINE_TOOLS, parent=None):
         super().__init__(parent)
         self.setObjectName("plotSidebar")
         self.setFixedWidth(58)
@@ -1028,7 +1186,7 @@ class Sidebar(QFrame):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
         self.buttons = {}
-        for tool, tip in self.TOOLS:
+        for tool, tip in tools:
             button = QToolButton()
             button.setIconSize(QSize(28, 28))
             button.setToolTip(tip)
@@ -1046,25 +1204,29 @@ class Sidebar(QFrame):
 # -- the panel
 
 class PlotPanel(QSplitter):
-    """Image on top, line plot with its sidebar below. A row or pixel chosen in the image is shown in the line plot."""
+    """Image with its sidebar on top, line plot with its sidebar below. A row or pixel chosen in the image is shown
+    in the line plot."""
 
     def __init__(self, parent=None):
         super().__init__(Qt.Orientation.Vertical, parent)
         self.setChildrenCollapsible(False)
         self.image = ImagePanel()
         self.line = LinePlot()
-        self.sidebar = Sidebar()
-        row = QWidget()
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 6, 6)
-        layout.setSpacing(8)
-        layout.addWidget(self.line, 1)
-        layout.addWidget(self.sidebar)
-        self.addWidget(self.image)
-        self.addWidget(row)
+        self.image_sidebar = Sidebar(Sidebar.IMAGE_TOOLS)
+        self.sidebar = Sidebar(Sidebar.LINE_TOOLS)
+        for widget, sidebar, margins in ((self.image, self.image_sidebar, (0, 6, 6, 0)),
+                                         (self.line, self.sidebar, (0, 0, 6, 6))):
+            row = QWidget()
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(*margins)
+            layout.setSpacing(8)
+            layout.addWidget(widget, 1)
+            layout.addWidget(sidebar)
+            self.addWidget(row)
         self.setStretchFactor(0, 3)
         self.setStretchFactor(1, 2)
         self.data = None
+        self.frame = None  # how the image shows self.data: see image_frame
         self.source = None  # (file, selected items, current item) shown
         self.items = []  # (legend label, read_plot data) of the selected items that can be plotted
         self.main = None  # the one of them in the image
@@ -1086,15 +1248,32 @@ class PlotPanel(QSplitter):
         buttons["channel"].clicked.connect(lambda: self.open_popup(self.channel_popup, buttons["channel"]))
         buttons["axis_limits"].clicked.connect(self.open_limits)
         buttons["curve_colors"].clicked.connect(lambda: self.open_popup(self.colors_popup, buttons["curve_colors"]))
+
+        # the image sidebar, as in the step scan app
+        self.correction_popup = CorrectionPopup(self)
+        self.correction_popup.changed.connect(self.corrections_changed)
+        self.colormap_popup = ColormapPopup(self)
+        self.colormap_popup.colormap_changed.connect(self.set_colormap)
+        self.colormap_popup.range_changed.connect(self.set_color_range)
+        self.colormap_popup.clip_changed.connect(self.set_clip)
+        image_buttons = self.image_sidebar.buttons
+        image_buttons["channel"].clicked.connect(lambda: self.open_popup(self.channel_popup, image_buttons["channel"]))
+        image_buttons["correction"].clicked.connect(
+            lambda: self.open_popup(self.correction_popup, image_buttons["correction"]))
+        image_buttons["colormap"].clicked.connect(self.open_colormap)
+        image_buttons["correction"].setCheckable(True)  # shown pressed while a correction is on; a click opens the popup
         self.set_channel_choices(None)
+        self.update_image_tools()
 
     def set_theme(self, colors):
         self.colors = colors
         self.image.set_theme(colors)
         self.line.set_theme(colors)
         self.sidebar.set_theme(colors)
+        self.image_sidebar.set_theme(colors)
 
     def open_popup(self, popup, button):
+        self.update_image_tools()  # a click on a checkable button toggles it: show the state again
         if self.colors:
             popup.apply_theme(self.colors)
         popup.show_beside(button)
@@ -1118,24 +1297,67 @@ class PlotPanel(QSplitter):
             self.limits_popup.fixed_boxes["y"].blockSignals(False)
             self.limits_popup.show_view_range(*self.line.view_range())
 
+    # -- image sidebar
+    def corrections(self):
+        return self.correction_popup.corrections()
+
+    def corrections_changed(self):
+        self.update_image_tools()
+        if self.data is not None and self.frame is not None:
+            self.show_image()
+            self.update_line()
+
+    def open_colormap(self):
+        image = self.image
+        self.colormap_popup.show_state(image.colormaps[image.kind], image.range, image.clip)
+        self.open_popup(self.colormap_popup, self.image_sidebar.buttons["colormap"])
+
+    def set_colormap(self, name):
+        if self.image.values is not None:
+            self.image.set_colormap(name)
+
+    def set_color_range(self, limits):
+        self.image.set_manual_range(limits)
+        if limits is None:  # Auto: show the scale taken from the data
+            self.colormap_popup.show_state(self.image.colormaps[self.image.kind], self.image.range, self.image.clip)
+
+    def set_clip(self, clip):
+        self.image.set_clip(clip)
+        self.colormap_popup.show_state(self.image.colormaps[self.image.kind], self.image.range, clip)
+
+    def update_image_tools(self):
+        """Enable the correction and colormap for an image of numbers, and show the correction pressed while on."""
+        buttons = self.image_sidebar.buttons
+        numeric = self.image.values is not None
+        for tool in ("correction", "colormap"):
+            buttons[tool].setEnabled(numeric)
+        corrections = self.corrections()
+        buttons["correction"].setChecked(bool(corrections))
+        names = {"line_level": "line levelling", "plane_level": "plane levelling"}
+        buttons["correction"].setToolTip("Image correction" + (": " + ", ".join(names[c] for c in corrections)
+                                                               if corrections else ""))
+
     def clear(self, message="Select a field to plot"):
-        self.data = None
+        self.data = self.frame = None
         self.items = []
         self.image.clear(message)
         self.line.clear("")
+        self.update_image_tools()
 
     def set_channel_choices(self, choices):
         """Offer the data groups and channels of the selected entry or data group; None: a field is selected."""
-        button = self.sidebar.buttons["channel"]
+        buttons = (self.sidebar.buttons["channel"], self.image_sidebar.buttons["channel"])
         if choices is None:
-            button.setEnabled(False)
-            button.setToolTip("Channel: select an entry or a data group to choose which of its channels to plot")
+            for button in buttons:
+                button.setEnabled(False)
+                button.setToolTip("Channel: select an entry or a data group to choose which of its channels to plot")
             self.channel_popup.hide()
             return
         groups, group, channels, channel = choices
         self.channel_popup.set_choices(groups, group, channels, channel)
-        button.setEnabled(True)
-        button.setToolTip(f"Channel: {channel} of {group}")
+        for button in buttons:
+            button.setEnabled(True)
+            button.setToolTip(f"Channel: {channel} of {group}")
 
     def choose(self, **choice):
         """Plot the chosen data group or channel. The last channel chosen is kept for other data groups
@@ -1209,8 +1431,8 @@ class PlotPanel(QSplitter):
     def show_field(self, data):
         if "message" in data:
             return self.clear(data["message"])
-        self.data = data
-        values, name, unit = data["values"], data["name"], data["unit"]
+        self.data, self.frame = data, None
+        values, name = data["values"], data["name"]
         if data["rgb"]:
             h, w = values.shape[:2]
             pixel = data["pixel_size"]
@@ -1220,57 +1442,53 @@ class PlotPanel(QSplitter):
                 extent, labels = (0.0, float(w), 0.0, float(h)), ("Column", "Row")
             self.image.set_image(values, extent, labels, name, equal_aspect=True, y_down=True, rgb=True)
             self.line.clear("The picture has no line plot")
+            self.update_image_tools()
             return
         if values.ndim == 1:
             others = len(self.items) - 1
             self.image.clear(f"{name} has one dimension: it is in the line plot below" if others < 1 else
                              f"{name} of {len(self.items)} items has one dimension: they are in the line plot below")
-            self.update_line(0, 0)
+            self.update_image_tools()
+            self.update_line()
             return
-        area = data.get("area")
+        self.frame = image_frame(data)
+        self.show_image()
+        self.update_line()
+
+    def show_image(self):
+        """The image of the current item, with the corrections chosen in the sidebar."""
+        data, frame = self.data, self.frame
+        values, name = data["values"], data["name"]
         rows, columns = values.shape[:2]
-        if values.ndim == 2:
-            image, mode = values, "row"
-        else:
-            with np.errstate(all="ignore"):
-                image = np.nanmean(values.reshape(rows, columns, -1), axis=2)
-            mode = "pixel"
-        if area:
-            extent, labels, equal = area, ("X (µm)", "Y (µm)"), True
-        else:
-            x_axis = data["x_axis"]
-            if values.ndim == 2 and x_axis is not None and x_axis[0].ndim == 1 and x_axis[0].size > 1:
-                x = x_axis[0]
-                step = (x[-1] - x[0]) / (x.size - 1)
-                extent = (float(x[0] - step / 2), float(x[-1] + step / 2), -0.5, rows - 0.5)
-                x_label = f"{x_axis[1]} ({x_axis[2]})" if x_axis[2] else x_axis[1]
-            else:
-                extent = (-0.5, columns - 0.5, -0.5, rows - 0.5)
-                x_label = "Mirror step" if values.ndim == 2 and data["x_axis"] is not None else "Column"
-            if extent[0] > extent[1]:
-                extent = (-0.5, columns - 0.5, -0.5, rows - 0.5)
-            first = data["axes"][0] if data["axes"] and data["axes"][0] != "." else "row"
-            labels, equal = (x_label, first.capitalize()), False
-        middle = (rows // 2,) if mode == "row" and area else (0,) if mode == "row" else (rows // 2, columns // 2)
+        corrections = self.corrections()
+        image = corrected(data, corrections)
         title = name + ("" if values.ndim == 2 else f"  (mean over {' × '.join(map(str, values.shape[2:]))})")
+        if corrections:
+            title += "  · " + ", ".join({"line_level": "line levelled", "plane_level": "plane levelled"}[c]
+                                         for c in corrections)
         if len(self.items) > 1:
             title = f"{title}  ·  {self.main[0].split(' · ')[0]}"  # its entry; the field is in the title
-        self.image.set_image(image, extent, labels, title, unit, data["kind"], equal_aspect=equal,
-                             mode=mode, selection=middle)
-        selection = self.image.selection
-        self.show_pixel(selection[0], selection[1] if len(selection) == 2 else 0)
+        mode = frame["mode"]
+        middle = ((rows // 2,) if mode == "row" and data.get("area") else (0,) if mode == "row"
+                  else (rows // 2, columns // 2))
+        self.image.set_image(image, frame["extent"], frame["labels"], title, data["unit"], data["kind"],
+                             equal_aspect=frame["equal"], mode=mode, selection=middle)
+        self.update_image_tools()
 
     def show_pixel(self, row, column):
-        """Show a row of a 2D field, or the data of one pixel of a map, in the line plot."""
-        if self.data is None or self.data["rgb"]:
-            return
-        self.update_line(row, column)
+        """A row or pixel was chosen in the image."""
+        self.update_line()
 
-    def update_line(self, row, column):
-        """The line plot: the row or pixel of the current item, and the same row or pixel of the other
-        selected items that have the same kind of data (same number of axes, same x axis and unit)."""
+    def update_line(self):
+        """The line plot: the row or pixel chosen in the image, of the current item and of the other selected
+        items that have the same kind of data (same number of axes, same x axis and unit)."""
         main = self.data
-        found = curves_of(main, row, column)
+        if main is None or main["rgb"]:
+            return
+        selection = self.image.selection or (0,)
+        row, column = selection[0], (selection[1] if len(selection) == 2 else 0)
+        corrections = self.corrections()
+        found = curves_of(main, row, column, corrections)
         if found is None:
             return self.line.clear("")
         curves, x_label, x_unit, where = found
@@ -1283,7 +1501,7 @@ class PlotPanel(QSplitter):
         for label, data in self.items:
             found = None
             if data["values"].ndim == main["values"].ndim and y_unit_of(data) == y_unit:
-                found = curves_of(data, row, column)
+                found = curves_of(data, row, column, corrections)
             if found is None or found[1:3] != (x_label, x_unit):
                 skipped += 1
                 continue
@@ -1361,9 +1579,89 @@ def row_text(data, row, rows):
     return f"{first} {row}"
 
 
-def curves_of(data, row=0, column=0):
-    """The curves of an item at a row (2D) or pixel (3D, 4D): ([(x, y)], x label, x unit, where),
-    or None when the item has no such row or pixel."""
+def image_frame(data):
+    """How a field of two or more axes is shown as an image: its map (the mean over the axes after the
+    first two), the extent in data coordinates, the axis labels, equal axes or not, and what a click chooses."""
+    if "frame" in data:
+        return data["frame"]
+    values = data["values"]
+    rows, columns = values.shape[:2]
+    if values.ndim == 2:
+        image, mode = values, "row"
+    else:
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # pixels without values
+            image = np.nanmean(values.reshape(rows, columns, -1), axis=2)
+        mode = "pixel"
+    area = data.get("area")
+    if area:
+        extent, labels, equal = area, ("X (µm)", "Y (µm)"), True
+    else:
+        x_axis = data["x_axis"]
+        if values.ndim == 2 and x_axis is not None and x_axis[0].ndim == 1 and x_axis[0].size > 1:
+            x = x_axis[0]
+            step = (x[-1] - x[0]) / (x.size - 1)
+            extent = (float(x[0] - step / 2), float(x[-1] + step / 2), -0.5, rows - 0.5)
+            x_label = f"{x_axis[1]} ({x_axis[2]})" if x_axis[2] else x_axis[1]
+        else:
+            extent = (-0.5, columns - 0.5, -0.5, rows - 0.5)
+            x_label = "Mirror step" if values.ndim == 2 and data["x_axis"] is not None else "Column"
+        if extent[0] > extent[1]:
+            extent = (-0.5, columns - 0.5, -0.5, rows - 0.5)
+        first = data["axes"][0] if data["axes"] and data["axes"][0] != "." else "row"
+        labels, equal = (x_label, first.capitalize()), False
+    data["frame"] = {"image": image, "extent": extent, "labels": labels, "equal": equal, "mode": mode}
+    return data["frame"]
+
+
+def line_level(image):
+    """Subtract the median of every row."""
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # rows without values
+        median = np.nanmedian(image, axis=1, keepdims=True)
+    return image - np.nan_to_num(median)
+
+
+def plane_level(image):
+    """Subtract the plane a + b·column + c·row fitted to the values (x and y order 1)."""
+    rows, columns = np.indices(image.shape)
+    ok = np.isfinite(image)
+    if ok.sum() < 3:
+        return image
+    design = np.column_stack([np.ones(ok.sum()), columns[ok], rows[ok]])
+    coefficients = np.linalg.lstsq(design, image[ok], rcond=None)[0]
+    return image - (coefficients[0] + coefficients[1] * columns + coefficients[2] * rows)
+
+
+CORRECTIONS = {"line_level": line_level, "plane_level": plane_level}  # applied in this order
+
+
+def corrected(data, corrections):
+    """The image of an item with the corrections applied: its values for a 2D field, else its map."""
+    image = image_frame(data)["image"]
+    if not corrections:
+        return image
+    kept = data.setdefault("corrected", {})
+    if corrections not in kept:
+        result = np.asarray(image, dtype=float)
+        for name in CORRECTIONS:
+            if name in corrections:
+                result = CORRECTIONS[name](result)
+        kept.clear()  # one set of corrections at a time
+        kept[corrections] = result
+    return kept[corrections]
+
+
+def pixel_of(x, y, extent, shape):
+    """(row, column) of the pixel at data coordinates (x, y); may be outside the image."""
+    e = extent
+    return (math.floor((y - e[2]) / (e[3] - e[2]) * shape[0]),
+            math.floor((x - e[0]) / (e[1] - e[0]) * shape[1]))
+
+
+def curves_of(data, row=0, column=0, corrections=()):
+    """The curves of an item at a row (2D) or pixel (3D, 4D): ([(x, y)], x label, x unit, where), or None
+    when the item has no such row or pixel. The rows of a 2D field are taken with the image corrections, as shown."""
     values = data["values"]
     if values.ndim == 1:
         x, x_label, x_unit = x_values(data, np.arange(values.size))
@@ -1371,19 +1669,29 @@ def curves_of(data, row=0, column=0):
     if row >= values.shape[0]:
         return None
     if values.ndim == 2:
-        curve = values[row]
-        area = data.get("area")
-        if area:
-            step = (area[1] - area[0]) / curve.size
-            x, x_label, x_unit = area[0] + step * (np.arange(curve.size) + 0.5), "X", "µm"
-        else:
-            x, x_label, x_unit = x_values(data, np.arange(curve.size), row)
+        curve = corrected(data, corrections)[row]
+        x, x_label, x_unit = row_x(data, row)
         return [(x, curve)], x_label, x_unit, row_text(data, row, values.shape[0])
     if column >= values.shape[1]:
         return None
     part = values[row, column]
     x, x_label, x_unit = x_values(data, np.arange(part.shape[-1]), (row, column))
+    return several(part, x, x_label, x_unit, f"pixel row {row}, column {column}")
+
+
+def row_x(data, row):
+    """x of a row of a 2D field: the scan's x in µm, else its axis."""
+    columns = data["values"].shape[1]
+    area = data.get("area")
+    if area:
+        step = (area[1] - area[0]) / columns
+        return area[0] + step * (np.arange(columns) + 0.5), "X", "µm"
+    return x_values(data, np.arange(columns), row)
+
+
+def several(part, x, x_label, x_unit, where):
+    """The curves of one pixel: one, or one per run (at most 50)."""
     every = part.reshape(-1, part.shape[-1])
     xs = np.broadcast_to(x, part.shape).reshape(-1, part.shape[-1])
     extra = f", {every.shape[0]} curves" if every.shape[0] > 1 else ""
-    return list(zip(xs[:50], every[:50])), x_label, x_unit, f"pixel row {row}, column {column}{extra}"
+    return list(zip(xs[:50], every[:50])), x_label, x_unit, where + extra
