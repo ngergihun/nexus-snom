@@ -35,7 +35,9 @@
                 <field name="value" type="NX_NUMBER" units="NX_LENGTH"/>
             </group>
             <group name="line" type="NXcollection" optional="true">
-                <doc>Line scans only: length, rotation and number of positions. The line is rotated around its middle.</doc>
+                <doc>Line scans only: length, rotation and number of positions. At rotation 0 the line runs along x; it is
+                rotated around its middle, counterclockwise for a positive angle. The rotation is taken from the .gsf maps
+                (Neaspec_Angle) if there are any, because the .txt header rounds it to whole degrees.</doc>
             </group>
             <group name="scan_environment" type="NXenvironment" optional="true">
                 <doc>Hyperspectral scans only: centre, size, rotation and pixels, with the same names as in NXsnom.</doc>
@@ -75,11 +77,11 @@
             </field>
         </group>
         <group name="data_afm" type="NXdata" optional="true">
-            <doc>Hyperspectral scans only: height and mechanical maps [n_y, n_x], one value per position, as exported next to the tables.</doc>
+            <doc>Line and hyperspectral scans only: height and mechanical maps, one value per position, as exported next to the tables: [n_position] in a line scan, [n_y, n_x] in a hyperspectral scan.</doc>
             <attribute name="available" type="NX_BOOLEAN"/>
         </group>
         <group name="data_snom" type="NXdata" optional="true">
-            <doc>Hyperspectral scans only: optical maps [n_y, n_x], one value per position, as exported next to the tables.</doc>
+            <doc>Line and hyperspectral scans only: optical maps, one value per position, as exported next to the tables: [n_position] in a line scan, [n_y, n_x] in a hyperspectral scan.</doc>
             <attribute name="available" type="NX_BOOLEAN"/>
         </group>
         <group name="fourier_transform" type="NXprocess">

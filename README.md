@@ -25,7 +25,7 @@ The session folder is the raw neaspec download:
 | `NF S` folder, `Spectra.txt` | `/nanoftir_001/spectrum` |
 | `NF S` folder, `NORM ... Spectra.txt` | `/nanoftir_001/normalized_spectrum` and `normalization` |
 
-The same files in a `NF LS` folder (line scan) go to `/linescan_001`, with the position along the line as an additional first axis. A `NF HSI` folder (hyperspectral scan) goes to `/hyperspectral_001`, with row and column as two additional first axes, and its `.gsf` maps to `data_afm` and `data_snom` in the same entry. To convert one measurement only, give its own folder. Single files work too, including single `.gsf` images. Only what you give is stored. Nothing is calculated, neither spectra nor positions. Points, line scans and hyperspectral scans always have the same structure: a part without a file is empty, and its attribute `available` is `False`:
+The same files in a `NF LS` folder (line scan) go to `/linescan_001`, with the position along the line as an additional first axis. A `NF HSI` folder (hyperspectral scan) goes to `/hyperspectral_001`, with row and column as two additional first axes. The `.gsf` maps of both go to `data_afm` and `data_snom` in the same entry. To convert one measurement only, give its own folder. Single files work too, including single `.gsf` images. Only what you give is stored. Nothing is calculated, neither spectra nor positions. Points, line scans and hyperspectral scans always have the same structure: a part without a file is empty, and its attribute `available` is `False`:
 
 ```
 python neasnom_nexus.py "... s3-bright Spectra.txt" -o s3-bright.nxs --timezone Europe/Vienna
@@ -124,7 +124,7 @@ Optical amplitudes have no unit, because the exports give none. Section 2 of `DO
 - `converter_app.py`: a window to choose a location folder or file(s), convert them and optionally write the report. With "Choose Project Folder", every subfolder is converted as a session of its own, one `.nxs` each. Start it with `python converter_app.py`
 - `nexus_browser.py` (work in progress): a file browser for NeXus files. On the left the folders, showing only NeXus files; next to it the groups and fields of the selected file with class, type, shape, unit and value; below the attributes and the full value of the selected item. Dark and light theme (View > Theme). Start it with `python nexus_browser.py [folder or file]`
 - `vs_theme.py`: the dark and light Visual Studio style of the browser
-- `nexus_plot.py`: the plot panel of the browser: an image with a line plot below. A click in the image chooses the row, or the pixel of a hyperspectral map, that the line plot shows. Select several items with Ctrl/⌘-click or Shift-click, e.g. several nanoFTIR entries, to plot their spectra or interferograms together, with a legend. The sidebar of the image chooses the channel, applies line and plane levelling, and sets the colormap and the limits of the colour scale. The sidebar of the line plot chooses the channel and data group to plot when an entry is selected, fixes the axis limits, and colours several curves
+- `nexus_plot.py`: the plot panel of the browser: an image with a line plot below. A click in the image chooses the row, or the pixel of a hyperspectral map, that the line plot shows. Select several items with Ctrl/⌘-click or Shift-click, e.g. several nanoFTIR entries, to plot their spectra or interferograms together, with a legend. For nanoFTIR spectra the image shows the scan they were measured on, with their positions marked in the colours of their curves. The sidebar of the image chooses the channel, applies line and plane levelling, and sets the colormap and the limits of the colour scale. The sidebar of the line plot chooses the channel and data group to plot when an entry is selected, fixes the axis limits, and colours several curves
 - `NXsnom.nxdl.xml`: definition of the scan entries (own draft, not an official NeXus definition)
 - `NXnanoftir.nxdl.xml`: definition of the point, line scan and hyperspectral entries (own draft)
 - `plot_session.py`: preview figure, and an example of reading a file
@@ -136,17 +136,16 @@ Optical amplitudes have no unit, because the exports give none. Section 2 of `DO
 ## Conventions
 
 - **Dates** in the exports are month/day/year (checked against the folder names).
-- **Scan images:** row 0 is the lowest scanner y. Plot with `origin="lower"`. Channels that start with `R-` get the suffix `_backward`.
-- **Position:** the scanner centre is the middle of the image, the scan area is its size, and the rotation turns the scan around that centre. All three are stored as given.
+- **Scan images:** row 0 is the lowest scanner y. Plot with `origin="lower"`. Channels that start with `R-` get the suffix `_backward`. All channels are stored, also `Z CH` and `Z H` (as `Z_CH`, `Z_H`), whose meaning neaspec does not document.
+- **Position:** the scanner centre is the middle of the image, the scan area is its size, and the rotation turns the scan around that centre, counterclockwise for a positive angle. All three are stored as given. The angle comes from the `.gsf` files when there are any, because the `.txt` header rounds it to whole degrees (`8.3768°` becomes `+8`); the header's value stays in `neaspec_parameters`.
 - **Links:** `related_scan` is the last scan that started before the spectrum, has the same project and contains its position. Of a reference, only name, time and folder are stored (`normalization/reference_name`, `reference_start_time`, `reference_folder`), never its data.
 - **Overview pixel size** is not in the `.png`. It has to be read from the ruler in the picture. For the 2560 x 1920 pictures of the example session it is 0.2476 um. The position of the overview in scanner coordinates is unknown.
-- **Line scans:** centre, length and rotation are stored as given. Amplitude 0 in normalized spectra means "no value".
+- **Line scans:** centre, length and rotation are stored as given (the rotation from the `.gsf` maps, if there are any). At rotation 0 a line runs along x; the rotation turns it around its middle, counterclockwise for a positive angle. Amplitude 0 in normalized spectra means "no value".
 - **Normalized phase** can contain a term that is linear in wavenumber and differs between points.
 - **Number format:** 32-bit floats are used only where they give back exactly the decimal numbers in the text files.
 
 ## Known limits
 
-- The preview does not place points on rotated scans, because the direction of a positive angle is not known.
 - The exports give no unit for optical amplitudes and no apodization window.
 - `pynx validate --ignore-undocumented` (pynxtools 0.17.1) accepts all entries if both `.nxdl.xml` files are among its definitions.
 

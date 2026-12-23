@@ -7,6 +7,7 @@ Each line scan and hyperspectral scan gets its own figure, saved as "<output nam
     python plot_session.py session.nxs -o preview.png [--channel O2] [--range 650 1750]
 
 The file holds the centre, size and rotation of a scan. The positions of pixels are worked out here, for plotting only.
+A rotated scan is drawn in its own frame, around its centre; the positions of spectra are turned into it.
 
 Needs matplotlib. It reads only the .nxs file, so it also shows how to use one.
 """
@@ -27,21 +28,76 @@ def text(node, name):
     return node[name].asstr()[()] if name in node else ""
 
 
+def scan_region(entry):
+    """(centre, size, rotation in degrees) of a scan or hyperspectral scan in um; centre or size None if unknown."""
+    r = entry["instrument/scan_environment/scan_control/scan_region"]
+    size = ([r[f"scan_range_{ax}"][()] * (1e6 if r[f"scan_range_{ax}"].attrs["units"] == "m" else 1) for ax in "xy"]
+            if "scan_range_x" in r else None)
+    centre = tuple(r[f"scan_offset_value_{ax}"][()] for ax in "xy") if "scan_offset_value_x" in r else None
+    return centre, size, float(r["rotation"][()]) if "rotation" in r else 0.0
+
+
 def scan_frame(scan):
-    """(extent in um, axis label, True if the axes are scanner coordinates) for plotting a scan's images."""
-    r = scan["instrument/scan_environment/scan_control/scan_region"]
-    if "scan_range_x" not in r:
+    """(extent in um, axis label, True if spectra can be marked on it) for plotting a scan's images.
+
+    The images are drawn unrotated around the scan's centre. For a rotated scan that is its own frame, whose axes
+    run along the scan; to_frame turns scanner coordinates into it.
+    """
+    centre, size, rotation = scan_region(scan)
+    if size is None:
         return None, "{} (pixel)", False
-    size = [r[f"scan_range_{ax}"][()] * (1e6 if r[f"scan_range_{ax}"].attrs["units"] == "m" else 1) for ax in "xy"]
-    if "scan_offset_value_x" in r and "rotation" in r and r["rotation"][()] == 0:
-        x, y = (r[f"scan_offset_value_{ax}"][()] for ax in "xy")
-        return (x - size[0] / 2, x + size[0] / 2, y - size[1] / 2, y + size[1] / 2), "scanner {} (µm)", True
-    return (0, size[0], 0, size[1]), "{} in the scan (µm)", False
+    if centre is None:
+        return (0, size[0], 0, size[1]), "{} in the scan (µm)", False
+    (x, y), label = centre, "{} along the scan (µm)" if rotation else "scanner {} (µm)"
+    return (x - size[0] / 2, x + size[0] / 2, y - size[1] / 2, y + size[1] / 2), label, True
+
+
+def to_frame(scan, points):
+    """Scanner coordinates (um) in the frame of a scan's images: turned by -rotation around its centre.
+
+    The rotation is signed, positive counterclockwise: a point of the scan at (x, y) from its centre is on the
+    scanner at centre + R(rotation)·(x, y), so a position goes back by R(-rotation)·(position - centre).
+    """
+    centre, _, rotation = scan_region(scan)
+    points = np.asarray(points, dtype=float).reshape(-1, 2)
+    if not rotation:
+        return points
+    a = np.radians(-rotation)
+    d = points - centre
+    return np.column_stack([centre[0] + d[:, 0] * np.cos(a) - d[:, 1] * np.sin(a),
+                            centre[1] + d[:, 0] * np.sin(a) + d[:, 1] * np.cos(a)])
+
+
+def area_corners(entry):
+    """The corners of a hyperspectral scan's area on the scanner (um), closed, or None if its place is unknown."""
+    centre, size, rotation = scan_region(entry)
+    if centre is None or size is None:
+        return None
+    w, h = size[0] / 2, size[1] / 2
+    a = np.radians(rotation)
+    corners = np.array([(-w, -h), (w, -h), (w, h), (-w, h), (-w, -h)])
+    return np.column_stack([centre[0] + corners[:, 0] * np.cos(a) - corners[:, 1] * np.sin(a),
+                            centre[1] + corners[:, 0] * np.sin(a) + corners[:, 1] * np.cos(a)])
 
 
 def tip_position(entry):
     """Position of a point, or the middle of a line."""
     return tuple(entry[f"instrument/scanner_{ax}/value"][()] for ax in "xy")
+
+
+def line_ends(entry):
+    """Start and end of a line scan on the scanner (um), or None if its length is not known.
+
+    At rotation 0 the line runs along x, from middle - length/2 to middle + length/2. The rotation turns it around
+    its middle, counterclockwise for a positive angle, as for scans.
+    """
+    g = entry.get("instrument/line")
+    if g is None or "length" not in g:
+        return None
+    a = np.radians(float(g["rotation"][()]) if "rotation" in g else 0.0)
+    half = g["length"][()] / 2 * np.array([np.cos(a), np.sin(a)])
+    middle = np.array(tip_position(entry), dtype=float)
+    return np.array([middle - half, middle + half])
 
 
 def has(entry, part):
@@ -88,19 +144,25 @@ def positions(entry):
 
 
 def mark_spectra(h, scan, ax):
-    """Mark the points, lines and hyperspectral areas that are linked to this scan. Of a line, only the middle."""
+    """Mark the points, lines and hyperspectral areas that are linked to this scan, in the frame of its images."""
     for n, k in enumerate((k for k in h if k.startswith("hyperspectral_")), 1):
-        extent, _, in_scanner = scan_frame(h[k])
-        if text(h[k], "related_scan") == scan.name and in_scanner:
-            x0, x1, y0, y1 = extent
-            ax.plot([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], color=MARK, lw=1.8)
-            ax.annotate(f"area {n}", (x0, y1), (2, 4), textcoords="offset points", color=INK, fontsize=8,
+        corners = area_corners(h[k])
+        if text(h[k], "related_scan") == scan.name and corners is not None:
+            corners = to_frame(scan, corners)
+            ax.plot(corners[:, 0], corners[:, 1], color=MARK, lw=1.8)
+            ax.annotate(f"area {n}", corners[3], (2, 4), textcoords="offset points", color=INK, fontsize=8,
                         bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85))
     for prefix, symbol in (("nanoftir_", "o"), ("linescan_", "s")):
         for n, k in enumerate((k for k in h if k.startswith(prefix)), 1):
             if text(h[k], "related_scan") == scan.name:
-                ax.plot(*tip_position(h[k]), symbol, ms=8, mfc=MARK, mec="white", mew=1.5)
-                ax.annotate(str(n) if symbol == "o" else f"line {n}", tip_position(h[k]), (6, 5), textcoords="offset points",
+                place = to_frame(scan, tip_position(h[k]))[0]
+                ends = line_ends(h[k]) if symbol == "s" else None
+                if ends is not None:
+                    ends = to_frame(scan, ends)
+                    ax.plot(ends[:, 0], ends[:, 1], color="white", lw=4, solid_capstyle="round")
+                    ax.plot(ends[:, 0], ends[:, 1], color=MARK, lw=2, solid_capstyle="round")
+                ax.plot(*place, symbol, ms=8, mfc=MARK, mec="white", mew=1.5)
+                ax.annotate(str(n) if symbol == "o" else f"line {n}", place, (6, 5), textcoords="offset points",
                             color=INK, fontsize=8, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85))
 
 
@@ -128,7 +190,7 @@ def plot_scans(h, scans, a, output):
         parts = [text(scan, "title"), text(scan, "scan_mode"), f"{wave[()]:g} {wave.attrs.get('units', '')}" if wave is not None else "",
                  text(scan, "start_time")[:16].replace("T", " ")]
         row.suptitle(", ".join(p for p in parts if p), fontsize=10, color=INK)
-        extent, label, in_scanner = scan_frame(scan)
+        extent, label, placed = scan_frame(scan)
         for ax, name in zip(axes[first:], ("data_afm/Z", f"data_snom/{a.channel}A", f"data_snom/{a.channel}P")):
             if name not in scan:
                 ax.axis("off")
@@ -139,7 +201,7 @@ def plot_scans(h, scans, a, output):
             lo, hi = np.nanpercentile(image, (1, 99))
             shown = ax.imshow(image, origin="lower", extent=extent, cmap="gray", vmin=lo, vmax=hi)
             row.colorbar(shown, ax=ax, shrink=0.8)
-            if in_scanner and name.endswith("A"):
+            if placed and name.endswith("A"):
                 mark_spectra(h, scan, ax)
             ax.set(title=title, xlabel=label.format("x"), ylabel=label.format("y"))
     fig.savefig(output, dpi=130 if len(scans) <= 10 else 60, facecolor="white")
@@ -155,7 +217,7 @@ def plot_scan(h, scan, a, output):
     plot_overview(h, axes[0])
 
     afm, snom = scan["data_afm"], scan["data_snom"]
-    extent, label, in_scanner = scan_frame(scan)
+    extent, label, placed = scan_frame(scan)
     height = afm["Z"][()] * 1e9
     images = [(height - np.median(height), "Topography Z (nm)"), (snom[a.channel + "A"][()], f"Near-field amplitude {a.channel}A (a.u.)")]
     for ax, (image, title) in zip(axes[1:], images):
@@ -163,7 +225,7 @@ def plot_scan(h, scan, a, output):
         shown = ax.imshow(image, origin="lower", extent=extent, cmap="gray", vmin=lo, vmax=hi)
         top.colorbar(shown, ax=ax, shrink=0.75)
         ax.set(title=title, xlabel=label.format("x"), ylabel=label.format("y"))
-    if in_scanner:
+    if placed:
         mark_spectra(h, scan, axes[2])
 
     plot_spectra(bottom, points, a)

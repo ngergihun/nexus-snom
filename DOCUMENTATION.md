@@ -44,6 +44,7 @@ Channels keep their neaspec names, without the ending ` raw`.
 | `M1A raw`, `M1P raw` | `M1A`, `M1P` | Mechanical amplitude and phase, order 1 |
 | `Z raw` | `Z` | Topography |
 | `Z C` | `Z_C` | Topography corrected by the neaspec software |
+| `Z CH`, `Z H` | `Z_CH`, `Z_H` | Further topography channels written by the neaspec software. Stored as they are, without an interpretation (`neaspec_channel` keeps the name) |
 | `R-O3A raw` | `O3A_backward` | The same channel in the backward scan direction |
 
 Each channel also has attributes:
@@ -81,7 +82,7 @@ This entry is in every file and always has the same fields, whether you convert 
 | `experiment_technique` | | Always `SNOM` |
 | `scan_mode` | | The `Scan` line of the header: `2D (PsHet)`, `Whitelight Imaging`, ... Empty text for `.gsf` images without their `.txt`. |
 | `related_overview` | | Path of the overview, e.g. `/overview_001`. Empty text if there is no picture. |
-| `data_afm/...` | `[y, x]` | `Z`, `Z_C` and the `M` channels, forward and backward |
+| `data_afm/...` | `[y, x]` | `Z`, `Z_C`, `Z_CH`, `Z_H` and the `M` channels, forward and backward |
 | `data_snom/...` | `[y, x]` | The `O` channels, forward and backward |
 
 The geometry is stored as in the scan's `.txt` header, in `instrument/scan_environment/scan_control`:
@@ -90,7 +91,7 @@ The geometry is stored as in the scan's `.txt` header, in `instrument/scan_envir
 |---|---|---|
 | `scan_region/scan_offset_value_x`, `_y` | Scanner Center Position | Middle of the image, in scanner coordinates |
 | `scan_region/scan_range_x`, `_y` | Scan Area | Size of the image in x and y |
-| `scan_region/rotation` | Rotation | Rotation of the scan around the middle of the image. It does not change the centre. |
+| `scan_region/rotation` | Rotation | Rotation of the scan around the middle of the image, in degrees. Signed: a positive angle turns counterclockwise (x to the right, y up). It does not change the centre: a point of the image at (x, y) from the centre is at centre + R(rotation)·(x, y) on the scanner. The angle is taken from the `.gsf` files (`Neaspec_Angle`) when there are any, because the `.txt` header rounds it to whole degrees: a line scan at 8.3768° has `+8` in its `.txt`. The attribute `neaspec_name` says which one was used (`Neaspec_Angle` or `Rotation`); the header's value stays in `neaspec_parameters/Rotation`. |
 | `mesh_scan/scan_points_x`, `_y` | Pixel Area | Number of pixels |
 
 The file holds no pixel positions, so viewers show pixel numbers on the axes. For an unrotated scan, the image goes from centre - size/2 to centre + size/2 (example in section 4).
@@ -152,8 +153,10 @@ A line scan has the same groups and names as a point, and also uses the definiti
 | Missing parts | `[position, 0, mirror position]` and `[position, 0]` | Empty, as for points |
 | `spectrum/OnA`, `OnP` and `normalized_spectrum/OnA`, `OnP` | `[position, wavenumber]` | One spectrum per position |
 | `instrument/scanner_x/value`, `scanner_y/value` | | Middle of the line in scanner coordinates, in um |
-| `instrument/line` | | `length`, `rotation` and `number_of_positions`, as in the header. The line is rotated around its middle. |
+| `instrument/line` | | `length`, `rotation` and `number_of_positions`, as in the header. At rotation 0 the line runs along x, from middle - length/2 to middle + length/2. The rotation turns it around its middle, counterclockwise for a positive angle, as for scans: the ends are at middle ± R(rotation)·(length/2, 0). When the line scan has `.gsf` maps, the rotation is their more exact `Neaspec_Angle` (see `scan_region/rotation`). |
+| `data_afm/`, `data_snom/` | `[position]` | The maps from the `.gsf` files in the same folder, as for a hyperspectral scan: one value per position. The `.gsf` files hold one row; it is stored with the position axis of the line scan. Always there; `available` is `False` if no map was given. |
 
+- **Maps** are processed by neaspec, as those of a hyperspectral scan (section 2.7), and are in the order of the positions.
 - **Positions** along the line are not stored. They follow from the length and the number of positions, in the order of the export columns.
 - **Wavenumbers** are stored once, after checking that they are the same for all positions.
 - **Amplitude 0** in `normalized_spectrum` means that the export has no value there. The phase is 0 at the same places. The zeros are kept, and a comment on the channel points them out.
@@ -265,10 +268,10 @@ session folder/
     ├── ... Interferograms.txt
     ├── ... Spectra.txt                      at least one of these three files
     ├── ... NORM ... Spectra.txt
-    └── ... O2A.gsf, ... Z.gsf, ...          maps, hyperspectral scans only
+    └── ... O2A.gsf, ... Z.gsf, ...          maps, line scans and hyperspectral scans only
 ```
 
-The converter recognizes folders by their contents, not by `WL`, `NF S`, `NF LS` or `NF HSI` in the name. The header says whether a measurement is a point, a line scan or a hyperspectral scan. The `.gsf` images in a hyperspectral folder are recognized as its maps by their date (in the file name) and number of pixels, so they do not become a scan of their own. Whether a table holds interferograms or spectra is read from its column names, so renamed files work too. A normalized spectrum is recognized by `NORM` in the file name, or in renamed files by the `Reference` line in the header. Any other folder is skipped with a message.
+The converter recognizes folders by their contents, not by `WL`, `NF S`, `NF LS` or `NF HSI` in the name. The header says whether a measurement is a point, a line scan or a hyperspectral scan. The `.gsf` images in a line scan or hyperspectral folder are recognized as its maps by their date (in the file name) and number of pixels, so they do not become a scan of their own. Whether a table holds interferograms or spectra is read from its column names, so renamed files work too. A normalized spectrum is recognized by `NORM` in the file name, or in renamed files by the `Reference` line in the header. Any other folder is skipped with a message.
 
 **Folders of 2D scans**, such as PsHet scans with a QCL: every scan in the session folder becomes its own entry (`/scan_001`, `/scan_002`, ...), with all its `.gsf` images and parameters. The kind of scan is read from the `Scan` line in the `.txt`. A session may hold only scans, or scans together with points and line scans. Images without a `.txt` are stored too, as described in 3.1. The converter prints one line for each scan:
 
@@ -303,7 +306,7 @@ Only the link is stored, no calculated positions. Special cases:
 
 - **Several scans fit:** the last one is used, and a message says so.
 - **No scan fits:** no link is stored, and a message says so.
-- **Rotated scans:** the headers do not say whether a positive angle is clockwise. The converter tries both directions and links only if the position is inside in both. Otherwise it stores no link and prints a message.
+- **Rotated scans:** the position is turned into the scan by R(-rotation)·(position - centre), with the signed rotation (positive is counterclockwise), and then compared with the scan area. The rotation is the one stored, from the `.gsf` files if they give it.
 - **Scans given as `.gsf` without their `.txt`** are not considered, because their centre is not known.
 - The scan and the spectrum must be converted together, for example as one session folder.
 
@@ -379,7 +382,7 @@ with h5py.File("converted/session.nxs") as f:
 plt.show()
 ```
 
-`plot_session.py` makes a preview figure of a whole session, and one figure for each line scan and hyperspectral scan. If there are only scans, it shows topography, amplitude and phase of each scan. With points and several scans, the scans are in a second figure, `... scans.png`. For files made from interferograms alone, it plots the interferograms.
+`plot_session.py` makes a preview figure of a whole session, and one figure for each line scan and hyperspectral scan. If there are only scans, it shows topography, amplitude and phase of each scan. With points and several scans, the scans are in a second figure, `... scans.png`. For files made from interferograms alone, it plots the interferograms. Points, line scans and hyperspectral areas are marked on the scan they are linked to. A rotated scan is drawn in its own frame around its centre (axes "along the scan"), and the marks are turned into it.
 
 ## 5. Limitations
 
@@ -389,7 +392,6 @@ plt.show()
 
 ### Incomplete
 
-- **Rotated scans:** centre, size and angle are stored as given. Whether a positive angle turns clockwise or counter-clockwise is not known, so the preview shows a rotated scan without scanner coordinates and without points, and of a line scan it marks only the middle.
 - **References:** only name, time and folder of a reference are stored, never its data. A reference is recognized only if a `NORM` file in the same conversion names it. If you convert the folder of a reference on its own, it is stored like any other point.
 - **Overview picture:** its pixel size must be entered by hand, and its position in scanner coordinates is unknown. The scan area therefore cannot be marked in it.
 - **Single files:** a spectrum file alone gives no mirror positions or tip height, and an interferogram file alone gives no spectrum. These parts are empty. The link to the scan is set only if both are converted together. A single `.gsf` image has no laser, tip or detector settings. Its centre is missing too, unless you also give the `.txt`.
@@ -439,10 +441,10 @@ pip install -r requirements.txt
 python -m pytest
 ```
 
-The expected result is `31 passed, 1 skipped`. The skipped test compares every value of a converted session with its raw files. To run it too, give the raw session folder:
+The expected result is `33 passed, 1 skipped`. The skipped test compares every value of a converted session with its raw files. To run it too, give the raw session folder:
 
 ```
 NEASPEC_SESSION="/path/to/2025-02-01 6235 sample-name-nanoFTIR" python -m pytest
 ```
 
-The expected result is then `32 passed`. This comparison supports sessions with one overview picture and one `.txt` in each scan folder.
+The expected result is then `34 passed`. This comparison supports sessions with one overview picture and one `.txt` in each scan folder.

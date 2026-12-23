@@ -25,7 +25,8 @@ Usage
 A session folder is the raw neaspec download: overview .png file(s), scan folders
 (.txt header + .gsf channels) and "NF S" point, "NF LS" line scan or "NF HSI"
 hyperspectral folders (Interferograms.txt, Spectra.txt and, if normalized,
-NORM ... Spectra.txt; a hyperspectral folder also has .gsf maps).
+NORM ... Spectra.txt; line scan and hyperspectral folders can also have .gsf maps).
+Rotations are taken from the .gsf files when there are any: the .txt header rounds them to whole degrees.
 The folder of a single measurement works too, and so do single
 Interferograms.txt, Spectra.txt, scan .txt, .gsf image or overview .png files. Only what
 you give is stored; nothing is calculated, not even positions of pixels:
@@ -148,7 +149,7 @@ def compact(column):
     return single if np.array_equal(single.astype("U").astype(float), column) else column
 
 
-CHANNEL = re.compile(r"(?:^|\s)((?:R-)?(?:O\d[AP]|M\d[AP]|M|Z|EA|EP|D\d?)(?: raw| C)?)$")
+CHANNEL = re.compile(r"(?:^|\s)((?:R-)?(?:O\d[AP]|M\d[AP]|M|Z|EA|EP|D\d?)(?: raw| CH| C| H)?)$")
 
 
 def read_gsf_header(path):
@@ -184,7 +185,8 @@ def split_gsf_name(path):
 def gsf_parameters(path, date_format):
     """What a .gsf file says about its scan, with the labels of the scan's .txt header.
 
-    Size, pixels and angle come from the header; date and description only from the file name.
+    Size, pixels and angle (Neaspec_Angle, not rounded as in the .txt) come from the header;
+    date and description only from the file name.
     The header gives a corner (XOffset, YOffset) but not the centre; it is kept in neaspec_parameters.
     """
     meta = read_gsf_header(path)[0]
@@ -200,6 +202,31 @@ def gsf_parameters(path, date_format):
         p["Date"] = (datetime.strptime(m[1], "%Y-%m-%d %H%M%S").strftime(date_format), "")
         p["Description"] = (m[2], "")
     return p
+
+
+def gsf_angle(paths):
+    """The rotation in the .gsf headers (Neaspec_Angle), or None. It is more exact than the one in the
+    .txt header, which neaspec rounds to whole degrees (a line scan at 8.3768° has "+8" in its .txt)."""
+    for path in paths or ():
+        meta = read_gsf_header(path)[0]
+        if "Neaspec_Angle" in meta:
+            return float(meta["Neaspec_Angle"])
+    return None
+
+
+def with_gsf_angle(p, paths):
+    """Header parameters p with the rotation of the .gsf files, if they give one. p itself is not changed."""
+    angle = gsf_angle(paths)
+    return p if angle is None else dict(p, Rotation=(angle, "deg"), rotation_from_gsf=(True, ""))
+
+
+def rotation_field(parent, name, p, comment):
+    """Write the rotation, saying where it comes from."""
+    value = p.get("Rotation", (None,))[0]
+    if "rotation_from_gsf" in p:
+        return field(parent, name, value, "deg", neaspec_name="Neaspec_Angle",
+                     comment=f"{comment}; from the .gsf files, the .txt header rounds it to whole degrees")
+    return field(parent, name, value, "deg", neaspec_name="Rotation", comment=comment)
 
 
 def read_images(source):
@@ -226,23 +253,22 @@ def parse_reference(text):
 
 
 def in_scan_area(position, scan):
-    """Is a position inside a scan, going by the scan's header? True, False or None (cannot be decided).
+    """Is a position inside a scan, going by the scan's header parameters (with the rotation as stored)?
+    True, False, or None if the header has no centre or size.
 
-    The scan area is turned by the rotation around its centre. The headers do not say whether a positive angle
-    is clockwise, so for rotated scans both directions are tried; None means that they disagree.
+    The scan area is turned by the rotation around its centre. The rotation is signed: a positive angle turns
+    counterclockwise (x to the right, y up). A point of the scan at (x, y) from its centre is therefore on the
+    scanner at centre + R(angle)·(x, y); a position is brought into the scan by R(-angle)·(position - centre).
     """
     keys = ("Scanner Center Position (X, Y)", "Scan Area (X, Y, Z)")
     if not all(k in scan for k in keys):
         return None
     (cx, cy), size = scan[keys[0]][0][:2], scan[keys[1]][0]
     dx, dy = position[0] - cx, position[1] - cy
-    angle = np.radians(scan.get("Rotation", (0.0,))[0] or 0.0)
-    inside = set()
-    for a in (angle, -angle):
-        x, y = dx * np.cos(a) + dy * np.sin(a), dy * np.cos(a) - dx * np.sin(a)
-        # 1e-6 um: rounding, so that a position on the edge counts as inside
-        inside.add(bool(abs(x) <= size[0] / 2 + 1e-6 and abs(y) <= size[1] / 2 + 1e-6))
-    return inside.pop() if len(inside) == 1 else None
+    a = np.radians(scan.get("Rotation", (0.0,))[0] or 0.0)
+    x, y = dx * np.cos(a) + dy * np.sin(a), dy * np.cos(a) - dx * np.sin(a)
+    # 1e-6 um: rounding, so that a position on the edge counts as inside
+    return bool(abs(x) <= size[0] / 2 + 1e-6 and abs(y) <= size[1] / 2 + 1e-6)
 
 
 def _number(text):
@@ -417,7 +443,7 @@ class NeaSnomFile:
         ctl = group(env, "scan_control", "NXspm_scan_control")
         reg = group(ctl, "scan_region", "NXspm_scan_region")
         mesh = group(ctl, "mesh_scan", "NXspm_scan_pattern")
-        field(reg, "rotation", p.get("Rotation", (None,))[0], "deg", comment="rotation of the scan around its centre")
+        rotation_field(reg, "rotation", p, "rotation of the scan around its centre, counterclockwise positive")
         for i, ax in enumerate("xy"):
             field(mesh, f"scan_points_{ax}", pixels[i])
             if size:
@@ -425,13 +451,18 @@ class NeaSnomFile:
             if center:
                 field(reg, f"scan_offset_value_{ax}", center[i], "um", comment="centre of the image, scanner coordinates")
 
-    def _images(self, e, channels, p):
-        """Write images into the groups data_afm and data_snom. Returns their names. channels: {name: (array, unit)}"""
+    def _images(self, e, channels, p, line=False):
+        """Write images into the groups data_afm and data_snom. Returns their names. channels: {name: (array, unit)}
+
+        line: the maps of a line scan, whose single row is stored as [position], like its other data.
+        """
         pixels = [int(v) for v in p["Pixel Area (X, Y, Z)"][0]]
         groups = {}
         for name, (arr, unit) in channels.items():
             if arr.shape != (pixels[1], pixels[0]):
                 raise ValueError(f"channel {name!r} is {arr.shape}, header says {(pixels[1], pixels[0])}")
+            if line:
+                arr = arr[0]
             fname, attrs = describe_channel(name)
             where = "data_snom" if attrs["signal_type"] == "optical" else "data_afm"
             groups.setdefault(where, []).append((fname, arr, unit, attrs))
@@ -439,11 +470,11 @@ class NeaSnomFile:
             names = [i[0] for i in items]
             first = next((c for c in ("Z", "Z_C", "O3A", "O2A", "M1A") if c in names), names[0])
             same = [i[0] for i in items if i[0] != first and i[3].get("quantity") == "amplitude"] if where == "data_snom" else []
-            d = group(e, where, "NXdata", signal=first, axes=[".", "."])
+            d = group(e, where, "NXdata", signal=first, axes=["."] * (1 if line else 2))
             if same:
                 d.attrs["auxiliary_signals"] = same
             for fname, arr, unit, attrs in items:
-                signal(d, fname, arr, unit, dict(attrs, interpretation="image"))
+                signal(d, fname, arr, unit, attrs if line else dict(attrs, interpretation="image"))
         return list(groups)
 
     # -- public
@@ -522,7 +553,8 @@ class NeaSnomFile:
         sources = {} if info_file is None else {"header": info_file}
         self._source_files(e, **sources, **{describe_channel(n)[0]: path for n, path in files.items()})
 
-        self._scan_region(ins, p)
+        gsf = list(files.values()) or (sorted(Path(images).glob("*.gsf")) if isinstance(images, (str, Path)) and Path(images).is_dir() else [])
+        self._scan_region(ins, with_gsf_angle(p, gsf))
         groups = self._images(e, channels, p)
         e.attrs["default"] = "data_afm" if "data_afm" in groups else "data_snom"
         if "default" not in self.h5.attrs:
@@ -562,7 +594,7 @@ class NeaSnomFile:
         structure: check entry["spectrum"].attrs["available"].
         scan: name returned by add_scan. The link is stored only if given.
         reference_folder: name of the folder with the reference measurement. Its data is never stored.
-        maps: the .gsf images of a hyperspectral scan (one value per position), as a list of files.
+        maps: the .gsf images of a line scan or a hyperspectral scan (one value per position), as a list of files.
         A line scan has the position along the line as an additional first axis in all arrays,
         a hyperspectral scan has two: [row, column, ...].
         """
@@ -578,8 +610,8 @@ class NeaSnomFile:
         # Axes in front of the runs or wavenumbers: none for a point, the position on a line, or row and column.
         lead = (ny, nx) if area else (nx,) if line else ()
         lead_columns = ("Row", "Column")[-len(lead):] if lead else ()
-        if maps and not area:
-            raise ValueError(f"{source}: only a hyperspectral scan has maps")
+        if maps and not lead:
+            raise ValueError(f"{source}: only line scans and hyperspectral scans have maps")
 
         def to_grid(t, *axes):
             """Function that puts a table column into an array with the position axes + axes; missing rows become NaN."""
@@ -617,13 +649,15 @@ class NeaSnomFile:
             field(group(ins, f"scanner_{ax}", "NXpositioner"), "value", p["Scanner Center Position (X, Y)"][0][i], "um",
                   neaspec_name="Scanner Center Position (X, Y)", **middle)
         if line:
+            p = with_gsf_angle(p, maps)
             g = group(ins, "line", "NXcollection")
             field(g, "length", p["Scan Area (X, Y, Z)"][0][0], "um", neaspec_name="Scan Area (X, Y, Z)")
-            field(g, "rotation", p.get("Rotation", (None,))[0], "deg", neaspec_name="Rotation", comment="rotation around the middle of the line")
+            rotation_field(g, "rotation", p, "rotation around the middle of the line, counterclockwise positive")
             field(g, "number_of_positions", nx, neaspec_name="Pixel Area (X, Y, Z)")
         if area:
-            self._scan_region(ins, p)
-            written = self._images(e, {name: read_gsf(path) for name, path in images.items()}, p)
+            self._scan_region(ins, with_gsf_angle(p, maps))
+        if lead:  # the maps: one value per position, [position] for a line, [row, column] for an area
+            written = self._images(e, {name: read_gsf(path) for name, path in images.items()}, p, line=line)
             for name in ("data_afm", "data_snom"):
                 if name in written:
                     e[name].attrs["available"] = True
@@ -801,12 +835,12 @@ class NeaSnomFile:
         if not (overview or scans or points):
             raise ValueError(f"no neaspec data found in {sources[0]}")
 
-        # The .gsf images in the folder of a hyperspectral scan are its maps, not a scan of their own.
+        # The .gsf images in the folder of a line scan or hyperspectral scan are its maps, not a scan of their own.
         headers = [read_top(next(iter(m.values())))[0] for m in points]
         maps = [None] * len(points)
         for i, p in enumerate(headers):
             pixels = p["Pixel Area (X, Y, Z)"][0][:2]
-            for item in [s for s in scans if s[0] is None and pixels[1] > 1]:
+            for item in [s for s in scans if s[0] is None and max(pixels) > 1]:
                 q = gsf_parameters(item[1][0], self.date_format)
                 if q["Pixel Area (X, Y, Z)"][0][:2] == pixels and q.get("Date") == p["Date"]:
                     maps[i] = item[1]
@@ -815,8 +849,12 @@ class NeaSnomFile:
         placed = []
         for info, images in scans:
             e = self.h5[self.add_scan(info, images, overview=overview)]
-            if info:
-                placed.append((e.name, read_header(info)[0]))
+            if info:  # linked by the rotation stored, the one of the .gsf files if they give it
+                q = read_header(info)[0]
+                rotation = e.get("instrument/scan_environment/scan_control/scan_region/rotation")
+                if rotation is not None:
+                    q["Rotation"] = (float(rotation[()]), "deg")
+                placed.append((e.name, q))
             n = sum(len(e[g]) for g in ("data_afm", "data_snom") if g in e)
             what = e["scan_mode"].asstr()[()] or "scan"
             wave = e.get("instrument/source/target_wavelength")
@@ -839,7 +877,8 @@ class NeaSnomFile:
             last = max(fits + unclear, default=None)
             if last is None or last in unclear:
                 if placed:
-                    why = f"it may lie in the rotated scan {last[1]}" if last else "no earlier scan of the same project contains its position"
+                    why = (f"the header of {last[1]} has no centre or size" if last
+                           else "no earlier scan of the same project contains its position")
                     print(f"note: {title}: not linked to a scan, {why}")
                 return None
             if len(fits) > 1:

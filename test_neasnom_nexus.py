@@ -41,8 +41,9 @@ def write_point(session, stamp, date, desc, x, y, ref=None):
         (d / f"{name} Spectra.txt").write_text(norm_head + spec, encoding="utf-8")
 
 
-def write_line(session, drop_rows=0):
-    """3 positions, 2 runs, 4 mirror positions. Values encode their position, run and depth."""
+def write_line(session, drop_rows=0, maps=()):
+    """3 positions, 2 runs, 4 mirror positions. Values encode their position, run and depth.
+    maps: channels of .gsf maps to write next to the tables, one row of 3 values each, as neaspec does."""
     d = session / "2025-02-01 220000 NF LS line"
     d.mkdir()
     head = HEADER.format(desc="line", date="02/01/2025 22:00:00", ref="", x=50, y=50, area=3, px="3\t1\t4").replace(
@@ -54,6 +55,8 @@ def write_line(session, drop_rows=0):
         f"0\t{c}\t{i}\t{i * 2}\t{100 * c + i}\t0\n" for c in range(3) for i in range(8))
     (d / f"{d.name} Interferograms.txt").write_text(head + ifg, encoding="utf-8")
     (d / f"{d.name.replace('LS', 'LS NORM')} Spectra.txt").write_text(head + spec, encoding="utf-8")
+    for channel in maps:  # the .gsf files give the angle more exactly than the header, which rounds it
+        write_gsf(d / f"{d.name} {channel}.gsf", np.array([[10.0, 11.0, 12.0]]), angle=90.4)
     return d
 
 
@@ -142,6 +145,29 @@ def test_line_scan(session, tmp_path):
         assert "position" not in e["interferogram"]
         assert (e["instrument/scanner_x/value"][()], e["instrument/scanner_y/value"][()]) == (50, 50)  # as in the header
         assert (e["instrument/line/length"][()], e["instrument/line/rotation"][()]) == (3, 90)
+        assert not e["data_afm"].attrs["available"] and not e["data_snom"].attrs["available"]  # no maps given
+        # At rotation 0 a line runs along x; +90° turns it counterclockwise, so that it runs along y.
+        import plot_session
+        assert np.allclose(plot_session.line_ends(e), [(50, 48.5), (50, 51.5)])
+
+
+def test_line_scan_maps(session, tmp_path):
+    """The .gsf maps of a line scan are stored in its entry, as for a hyperspectral scan, not as a scan."""
+    write_line(session, maps=("M", "Z", "O2A"))
+    with convert(session, tmp_path / "a.nxs") as h:
+        assert sorted(entries(h)) == ["linescan_001", "nanoftir_001", "nanoftir_002", "scan_001"]
+        e = h["linescan_001"]
+        assert e["data_afm"].attrs["available"] and e["data_snom"].attrs["available"]
+        assert set(e["data_afm"]) == {"M", "Z"} and set(e["data_snom"]) == {"O2A"}
+        assert np.array_equal(e["data_snom/O2A"][()], [10, 11, 12])  # [position], like the line's other data
+        assert list(e["data_snom"].attrs["axes"]) == ["."]
+        assert {"O2A", "M", "Z"} <= set(e["source_files"])
+        rotation = e["instrument/line/rotation"]
+        assert rotation[()] == 90.4 and rotation.attrs["neaspec_name"] == "Neaspec_Angle"
+        assert e["neaspec_parameters/Rotation"][()] == 90  # the header's value is kept as it is
+    # The folder of the line scan alone
+    with convert(next(session.glob("*NF LS*")), tmp_path / "b.nxs") as h:
+        assert entries(h) == ["linescan_001"] and set(h["linescan_001/data_snom"]) == {"O2A"}
 
 
 def write_hyperspectral(session, name="2025-02-01 220500 NF HSI area"):
@@ -367,12 +393,34 @@ def test_gsf_with_txt_stores_that_image_and_all_parameters(session, tmp_path):
 def test_rotated_scan_is_stored_as_given(session, tmp_path):
     info = next(session.glob("*WL*/scan.txt"))
     info.write_text(info.read_text(encoding="utf-8").replace("[°]\t0", "[°]\t30"), encoding="utf-8")
+    for path in info.parent.glob("*.gsf"):  # neaspec rounds the angle in the .txt, not in the .gsf files
+        write_gsf(path, np.zeros((2, 3)), angle=30.25)
     with convert(info, tmp_path / "a.nxs") as h:
         region = h["scan_001/instrument/scan_environment/scan_control/scan_region"]
         assert {k: v[()] for k, v in region.items()} == {
             "scan_offset_value_x": 50, "scan_offset_value_y": 50, "scan_range_x": 10, "scan_range_y": 10,
-            "rotation": 30}
+            "rotation": 30.25}
+        assert region["rotation"].attrs["neaspec_name"] == "Neaspec_Angle"
+        assert h["scan_001/neaspec_parameters/Rotation"][()] == 30
         assert no_positions(h["scan_001/data_afm"])
+    # Without .gsf files, the header's angle is the one there is
+    with nn.NeaSnomFile(tmp_path / "b.nxs", "w") as f:
+        f.add_scan(info, {"Z raw": (np.zeros((2, 3)), "m")})
+    with h5py.File(tmp_path / "b.nxs") as h:
+        rotation = h["scan_001/instrument/scan_environment/scan_control/scan_region/rotation"]
+        assert rotation[()] == 30 and rotation.attrs["neaspec_name"] == "Rotation"
+
+
+def test_all_topography_channels_are_stored(session, tmp_path):
+    """Besides Z raw and Z C, neaspec writes Z CH and Z H; they are stored under their own names."""
+    d = next(session.glob("*WL*"))
+    for channel in ("Z C", "Z CH", "Z H", "R-Z CH"):
+        write_gsf(d / f"scan {channel}.gsf", np.zeros((2, 3)))
+    with convert(session, tmp_path / "a.nxs") as h:
+        afm = h["scan_001/data_afm"]
+        assert {"Z", "Z_C", "Z_CH", "Z_H", "Z_CH_backward"} <= set(afm)
+        assert afm["Z_CH"].attrs["neaspec_channel"] == "Z CH" and "corrected" not in afm["Z_CH"].attrs
+        assert afm["Z_C"].attrs["corrected"] and afm.attrs["signal"] == "Z"
 
 
 def test_folder_of_pshet_scans(tmp_path, capsys):
@@ -409,12 +457,13 @@ def test_spectra_are_linked_to_the_right_scan(tmp_path, capsys):
     s = tmp_path / "2025-02-01 links"
     s.mkdir()
 
-    def scan(name, time, x, y, area=10, angle=0, project="A"):
+    def scan(name, time, x, y, area=10, angle=0, project="A", height=None):
         d = s / f"{name} scan"
         d.mkdir()
         head = HEADER.format(desc=name, date=f"02/01/2025 {time}", ref="", x=x, y=y, area=area, px="3\t2\t1")
-        (d / f"{name}.txt").write_text(f"{head}# Project:\t\t{project}\n".replace("[°]\t0", f"[°]\t{angle}"), encoding="utf-8")
-        write_gsf(d / f"{name} Z raw.gsf", np.zeros((2, 3)))
+        head = head.replace("[°]\t0", f"[°]\t{angle}").replace(f"[µm]\t{area}\t{area}\t0", f"[µm]\t{area}\t{height or area}\t0")
+        (d / f"{name}.txt").write_text(f"{head}# Project:\t\t{project}\n", encoding="utf-8")
+        write_gsf(d / f"{name} Z raw.gsf", np.zeros((2, 3)), angle=angle)
 
     def point(name, time, x, y):
         write_point(s, time.replace(":", ""), f"02/01/2025 {time}", name, x, y)
@@ -425,6 +474,7 @@ def test_spectra_are_linked_to_the_right_scan(tmp_path, capsys):
     scan("2", "11:00:00", 50, 50)
     scan("3", "12:00:00", 80, 80, angle=45)
     scan("4", "12:30:00", 20, 20, project="B")
+    scan("5", "13:30:00", 30, 30, angle=30, height=2)  # a narrow scan, turned counterclockwise by 30°
     point("before", "09:00:00", 50, 50)
     point("early", "10:30:00", 50, 50)
     point("repeated", "11:30:00", 54, 46)
@@ -432,11 +482,15 @@ def test_spectra_are_linked_to_the_right_scan(tmp_path, capsys):
     point("rotated", "13:00:00", 83, 83)
     point("corner", "13:10:00", 84.9, 84.9)  # inside the unrotated square, outside the rotated one
     point("otherproject", "13:20:00", 20, 20)
+    along = (4 * np.cos(np.radians(30)), 4 * np.sin(np.radians(30)))  # 4 um from the centre, along the long side
+    point("counterclockwise", "13:40:00", 30 + along[0], 30 + along[1])
+    point("clockwise", "13:50:00", 30 + along[0], 30 - along[1])  # where it would be if the angle turned clockwise
     with convert(s, tmp_path / "a.nxs") as h:
         found = {e["title"].asstr()[()]: e["related_scan"].asstr()[()] if "related_scan" in e else None
                  for k, e in h.items() if k.startswith("nanoftir")}
     assert found == {"before": None, "early": "/scan_001", "repeated": "/scan_002", "elsewhere": None,
-                     "rotated": "/scan_003", "corner": None, "otherproject": None}
+                     "rotated": "/scan_003", "corner": None, "otherproject": None,
+                     "counterclockwise": "/scan_005", "clockwise": None}
     out = capsys.readouterr().out
     assert "repeated: lies in 2 earlier scans, linked to the last one, /scan_002" in out
     assert "elsewhere: not linked to a scan" in out
@@ -446,7 +500,12 @@ def test_position_in_a_rotated_scan():
     scan = {"Scanner Center Position (X, Y)": ([50, 50], "um"), "Scan Area (X, Y, Z)": ([10, 2, 0], "um"), "Rotation": (30.0, "deg")}
     assert nn.in_scan_area((50.5, 50), scan) is True
     assert nn.in_scan_area((50, 54), scan) is False
-    assert nn.in_scan_area((53.46, 52), scan) is None  # inside only if the angle is counter-clockwise
+    # 4 um along the long side of the scan: turned counterclockwise by the positive angle, not clockwise
+    assert nn.in_scan_area((50 + 4 * np.cos(np.radians(30)), 50 + 4 * np.sin(np.radians(30))), scan) is True
+    assert nn.in_scan_area((50 + 4 * np.cos(np.radians(30)), 50 - 4 * np.sin(np.radians(30))), scan) is False
+    turned = dict(scan, Rotation=(-30.0, "deg"))  # a negative angle turns clockwise
+    assert nn.in_scan_area((50 + 4 * np.cos(np.radians(30)), 50 - 4 * np.sin(np.radians(30))), turned) is True
+    assert nn.in_scan_area((50, 50), {"Rotation": (30.0, "deg")}) is None  # no centre or size in the header
 
 
 def test_damaged_or_unnamed_gsf_is_refused(image, tmp_path):

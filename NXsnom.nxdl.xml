@@ -43,7 +43,9 @@
                         </field>
                         <field name="scan_range_y" type="NX_NUMBER" units="NX_LENGTH" recommended="true"/>
                         <field name="rotation" type="NX_NUMBER" units="NX_ANGLE" recommended="true">
-                            <doc>Rotation of the scan around the middle of the image.</doc>
+                            <doc>Rotation of the scan around the middle of the image. Signed: a positive angle turns counterclockwise
+                            (x to the right, y up). Taken from the .gsf files (Neaspec_Angle) if there are any, because the .txt
+                            header rounds it to whole degrees; the attribute neaspec_name says which.</doc>
                         </field>
                     </group>
                     <group name="mesh_scan" type="NXspm_scan_pattern">
