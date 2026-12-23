@@ -32,6 +32,89 @@ python neasnom_nexus.py "... s3-bright Spectra.txt" -o s3-bright.nxs --timezone 
 
 Raw files are only read. The `.gwy`, `.html` and `Images` files are not needed: they repeat the same data.
 
+## Example: a converted session
+
+A nano-FTIR session with an overview picture, one white-light scan and eleven point spectra:
+
+```
+2025-02-01 6235 sample-name-nanoFTIR/
+├── 2025-02-01 6235 sample-name-nanoFTIR.png       overview picture
+├── 2025-02-01 204401 WL sample-name/              scan: .txt header + 52 .gsf images
+├── 2025-02-01 210211 NF S sample-name-s1-dark/    point: Interferograms.txt, Spectra.txt, NORM ... Spectra.txt
+├── ...
+└── 2025-02-01 213550 NF S sample-name-s11-dark/
+```
+
+```
+python neasnom_nexus.py "2025-02-01 6235 sample-name-nanoFTIR" --timezone Europe/Vienna --overview-pixel-size 0.2476
+```
+
+gives `2025-02-01 6235 sample-name-nanoFTIR.nxs` with 13 entries. Shapes are in brackets. `A` channels are amplitudes, `P` channels phases, and the number is the demodulation order:
+
+```
+/                                    NXroot   default = scan_001, format_version, file_time, creator
+├── scan_001/                        NXentry  definition = NXsnom          ← 204401 WL folder
+│   ├── title                        "sample-name"
+│   ├── start_time                   "2025-02-01T20:44:01+01:00"
+│   ├── scan_mode                    "Whitelight Imaging"
+│   ├── experiment_technique         "SNOM"
+│   ├── experiment_description, project
+│   ├── related_overview             "/overview_001"
+│   ├── data_afm/                    NXdata   signal = Z
+│   │   ├── Z, Z_C                   float32 [200, 200]  m
+│   │   ├── M0A ... M5A              float32 [200, 200]
+│   │   ├── M0P ... M5P              float32 [200, 200]  rad
+│   │   └── ..._backward             the same channels of the backward scan (R- files)
+│   ├── data_snom/                   NXdata   signal = O3A
+│   │   ├── O0A ... O5A              float32 [200, 200]
+│   │   ├── O0P ... O5P              float32 [200, 200]  rad
+│   │   └── ..._backward
+│   ├── instrument/                  NXinstrument
+│   │   ├── cantilever/              NXspm_cantilever: drive amplitude, Q factor, tapping amplitude and frequency
+│   │   ├── detector/                NXdetector: count_time = 10 ms
+│   │   ├── feedback/                NXpid_controller: K_p_value, K_i_value, K_d_value, setpoint
+│   │   ├── interferometer/          mirror_center, mirror_travel
+│   │   ├── lockin_amplifier/        NXlockin: demodulation_mode = "Fourier"
+│   │   ├── scan_environment/scan_control/
+│   │   │   ├── mesh_scan/           scan_points_x, scan_points_y = 200
+│   │   │   └── scan_region/         scan_offset_value_x/y = 50 µm, scan_range_x/y = 10 µm, rotation = 0°
+│   │   ├── software/                version = "2.1.12235.0"
+│   │   └── source/                  NXsource
+│   ├── neaspec_parameters/          NXcollection: every line of the header as given, and header_text
+│   └── source_files/                names of the .txt header and of every .gsf image
+│
+├── nanoftir_001/                    NXentry  definition = NXnanoftir      ← 210211 NF S ... s1-dark
+│   ├── title                        "sample-name-s1-dark"
+│   ├── start_time                   "2025-02-01T21:02:11+01:00"
+│   ├── measurement_type             "point"
+│   ├── experiment_description, project
+│   ├── related_scan                 "/scan_001"
+│   ├── interferogram/               NXdata   signal = O3A, axes = [run, .]       ← Interferograms.txt
+│   │   ├── O0A ... O5A, O0P ... O5P float32 [16 runs, 600 mirror steps]
+│   │   ├── Z, mirror_position       float32 [16, 600]  m
+│   │   └── run                      int64 [16]
+│   ├── spectrum/                    NXdata   signal = O3A, axes = wavenumber     ← Spectra.txt
+│   │   ├── O0A ... O5A, O0P ... O5P float32 [1200]
+│   │   └── wavenumber               float64 [1200]  1/cm
+│   ├── normalized_spectrum/         NXdata   the same fields                     ← NORM ... Spectra.txt
+│   ├── fourier_transform/           NXprocess: number_of_averages = 16, wavenumber_scaling, input, output
+│   ├── normalization/               NXprocess: reference_name, reference_start_time, reference_folder
+│   ├── instrument/                  as in the scan, plus scanner_x, scanner_y: the position of the point
+│   ├── neaspec_parameters/          NXcollection
+│   └── source_files/                interferograms, spectra, normalized_spectra
+├── nanoftir_002/ ... nanoftir_011/  the same, one for each NF S folder (s2-bright ... s11-dark)
+│
+└── overview_001/                    NXentry                               ← the .png
+    ├── title                        "2025-02-01 6235 sample-name-nanoFTIR"
+    ├── data/                        NXdata   signal = image
+    │   ├── image                    uint8 [1920, 2560, 3]  RGB
+    │   ├── pixel_size               0.2476 µm, from --overview-pixel-size
+    │   └── scanner_center           empty: the position of the overview is not known
+    └── source_files/                image
+```
+
+Optical amplitudes have no unit, because the exports give none. Section 2 of `DOCUMENTATION.md` describes every entry and its fields.
+
 ## Files
 
 - `DOCUMENTATION.md`: file structure, converter and limitations in detail
