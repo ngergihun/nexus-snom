@@ -5,7 +5,8 @@
 
 Left: the folders, with only the NeXus files in them. Right of it: the content of the selected file,
 with the NeXus class, type, shape, unit and value of every group and field. Below: the attributes and
-the full value of the selected item.
+the full value of the selected item. On the right: an image and a line plot of the selected item
+(see nexus_plot.py).
 
 Needs Qt for Python: PySide6, PyQt6 or PyQt5, through qtpy. The look is the Visual Studio theme of
 vs_theme.py, dark or light (View > Theme).
@@ -43,6 +44,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from nexus_plot import PlotPanel
 from vs_theme import THEMES, apply_theme, set_dark_title_bar
 
 try:
@@ -317,18 +319,23 @@ class ContentTree(QTreeWidget):
         expanded = {item.data(0, Qt.ItemDataRole.UserRole).path for item in self.all_items() if item.isExpanded()}
         current = self.currentItem()
         current = current.data(0, Qt.ItemDataRole.UserRole).path if current else None
-        self.clear()
-        self.root = root
-        if root is None:
-            return
-        for child in root.children:
-            self.addTopLevelItem(self.make_item(child))
-        for item in self.all_items():
-            node = item.data(0, Qt.ItemDataRole.UserRole)
-            if node.path in expanded:
-                item.setExpanded(True)
-            if node.path == current:
-                self.setCurrentItem(item)
+        # Quiet while refilling: the window shows the selected item once, afterwards.
+        blocked = self.blockSignals(True)
+        try:
+            self.clear()
+            self.root = root
+            if root is None:
+                return
+            for child in root.children:
+                self.addTopLevelItem(self.make_item(child))
+            for item in self.all_items():
+                node = item.data(0, Qt.ItemDataRole.UserRole)
+                if node.path in expanded:
+                    item.setExpanded(True)
+                if node.path == current:
+                    self.setCurrentItem(item)
+        finally:
+            self.blockSignals(blocked)
 
     def make_item(self, node):
         if node.is_group:
@@ -487,8 +494,12 @@ class Browser(QMainWindow):
         self.explorer = self.add_dock("Explorer", self.explorer_panel(folder), Qt.DockWidgetArea.LeftDockWidgetArea)
         self.setCentralWidget(self.content_panel())
         self.details_dock = self.add_dock("Details", self.details_panel(), Qt.DockWidgetArea.BottomDockWidgetArea)
-        # The explorer takes the whole height, the details stay below the content.
+        self.plot = PlotPanel()
+        self.plot_dock = self.add_dock("Plot", tool_window(self.plot, margins=0), Qt.DockWidgetArea.RightDockWidgetArea)
+        # The explorer and the plot take the whole height, the details stay below the content.
         self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.plot_dock.visibilityChanged.connect(self.plot_shown)
         self.add_menus()
 
         self.status = QLabel("No file opened")
@@ -497,8 +508,8 @@ class Browser(QMainWindow):
         self.statusBar().addPermanentWidget(self.status_right)
         self.statusBar().setSizeGripEnabled(False)
 
-        self.resize(1300, 820)
-        self.resizeDocks([self.explorer], [430], Qt.Orientation.Horizontal)
+        self.resize(1700, 900)
+        self.resizeDocks([self.explorer, self.plot_dock], [400, 620], Qt.Orientation.Horizontal)
         self.resizeDocks([self.details_dock], [230], Qt.Orientation.Vertical)
         if self.settings.value("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
@@ -594,6 +605,7 @@ class Browser(QMainWindow):
         view_menu = self.menuBar().addMenu("&View")
         view_menu.addAction(self.explorer.toggleViewAction())
         view_menu.addAction(self.details_dock.toggleViewAction())
+        view_menu.addAction(self.plot_dock.toggleViewAction())
         view_menu.addSeparator()
         view_menu.addAction("Expand All", self.content.expandAll)
         view_menu.addAction("Collapse All", self.content.collapseAll)
@@ -608,12 +620,17 @@ class Browser(QMainWindow):
             themes.addAction(action)
             self.theme_actions[name] = action
 
+    def plot_shown(self, visible):
+        if visible:
+            self.on_item_selected(self.content.currentItem())
+
     def set_theme(self, name):
         self.colors = apply_theme(QApplication.instance(), name, EXTRA_STYLE)
         self.theme_actions[name].setChecked(True)
         self.settings.setValue("theme", name)
         set_dark_title_bar(self, name == "Dark")
         self.content.empty_brush = QBrush(QColor(self.colors["disabled"]))
+        self.plot.set_theme(self.colors)
         if self.root is not None:  # draw the greyed entries and the details in the new colours
             self.content.show_structure(self.root)
             self.content.apply_filter(self.filter_content.text())
@@ -679,6 +696,7 @@ class Browser(QMainWindow):
             self.file_path, self.root = None, None
             self.content.show_structure(None)
             self.details.clear()
+            self.plot.clear()
             self.info.setText(f"<b>{html.escape(os.path.basename(path))}</b><br>could not be read: {html.escape(str(error))}")
             self.update_status()
             return
@@ -692,9 +710,12 @@ class Browser(QMainWindow):
     def on_item_selected(self, item, _previous=None):
         if item is None or self.file_path is None:
             self.details.clear()
+            self.plot.clear()
             return
         node = item.data(0, Qt.ItemDataRole.UserRole)
         self.details.setHtml(details_html(self.file_path, node, self.colors["muted"]))
+        if self.plot_dock.isVisible():
+            self.plot.show_item(self.file_path, node.path)
 
     def closeEvent(self, event):
         self.settings.setValue("geometry", self.saveGeometry())
