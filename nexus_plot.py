@@ -2,7 +2,10 @@
 
 What is shown depends on the selected field (a group shows its default signal):
 
-- 1D field, e.g. a spectrum: the line plot, against its axis (wavenumber, ...).
+- 1D field, e.g. a spectrum: the line plot, against its axis (wavenumber, ...). For the spectra of point
+  measurements (nanoFTIR) the image shows the scan they were measured on (their related_scan), with a dot at
+  every position in the colour of its curve. The channel of that scan is chosen in the image sidebar.
+  The image of a rotated scan is shown in its own frame, so the positions are turned into it (see to_scan_frame).
 - 2D field: the image. A click on it chooses a row, which the line plot shows. Scan images have
   their axes in µm, with y pointing up (row 0 is the lowest scanner y).
 - 3D or 4D field of a hyperspectral scan: the image is the map, averaged over the other axes.
@@ -17,7 +20,7 @@ Image: mouse wheel zooms, dragging moves, double-click shows everything again, t
 chosen row or pixel. Right-click for the colormap.
 
 Sidebar of the image, as in the step scan app:
-- Channel: the same choice as in the sidebar of the line plot.
+- Channel: the same choice as in the sidebar of the line plot; for the scan of spectra, its own channel.
 - Image correction: line levelling (subtract the median of every row) and plane levelling (subtract a
   fitted plane). They change what is shown, and the rows of a 2D field taken from it; the file is not changed.
 - Colormap and colour scale: the colormap of this kind of channel, the limits of the colour scale, and
@@ -244,7 +247,47 @@ def read_plot(path, item_path):
         plot["x_axis"] = last_axis(ds)
         if entry.name[1:].startswith(("scan_", "hyperspectral_")) and ds.ndim >= 2:
             plot["area"] = scan_area(entry)
+            plot["rotation"] = scan_rotation(entry)
+        plot.update(point_position(entry))
         return plot
+
+
+def point_position(entry):
+    """For a point measurement (a nanoFTIR spectrum): {"position": (x, y) in µm, "related_scan": path}."""
+    kind = entry.get("measurement_type")
+    if not isinstance(kind, h5py.Dataset) or text(kind[()]) != "point":
+        return {}
+    try:
+        x, y = (float(entry[f"instrument/scanner_{axis}/value"][()]) for axis in "xy")
+    except (KeyError, TypeError, ValueError):
+        return {}
+    related = entry.get("related_scan")
+    related = text(related[()]) if isinstance(related, h5py.Dataset) else ""
+    return {"position": (x, y), "related_scan": related}
+
+
+def to_scan_frame(position, area, rotation):
+    """A position in scanner coordinates, in the frame of a scan image, which is shown unrotated.
+
+    The scan's rotation (degrees, signed: positive is counterclockwise) turns the scan around its centre,
+    the scan offset: a point of the scan image is at centre + R(rotation) · (point - centre) on the scanner.
+    The way back, for a measured position: centre + R(-rotation) · (position - centre).
+    """
+    if not rotation:
+        return position
+    cx, cy = (area[0] + area[1]) / 2, (area[2] + area[3]) / 2
+    angle = -math.radians(rotation)
+    dx, dy = position[0] - cx, position[1] - cy
+    return (cx + dx * math.cos(angle) - dy * math.sin(angle),
+            cy + dx * math.sin(angle) + dy * math.cos(angle))
+
+
+def scan_rotation(entry):
+    rotation = entry.get("instrument/scan_environment/scan_control/scan_region/rotation")
+    try:
+        return float(rotation[()]) if rotation is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
 
 
 # -- image
@@ -274,6 +317,7 @@ class ImagePanel(QWidget):
         self.clip = False
         self.range = None  # the colour scale shown
         self.manual_range = None  # set in the colormap popup; None: from the data
+        self.markers = []  # (x, y, colour, label): positions of spectra, in data coordinates
         self.message = "Select a field to plot"
         self.hover = ""
         self._press = None
@@ -289,7 +333,11 @@ class ImagePanel(QWidget):
 
     def clear(self, message):
         self.values = self.qimage = self.range = self.selection = self.mode = None
-        self.message, self.title, self.hover = message, "", ""
+        self.message, self.title, self.hover, self.markers = message, "", "", []
+        self.update()
+
+    def set_markers(self, markers):
+        self.markers = list(markers)
         self.update()
 
     def set_manual_range(self, limits):
@@ -428,13 +476,15 @@ class ImagePanel(QWidget):
             painter.drawLine(QPointF(x, canvas.top()), QPointF(x, canvas.bottom()))
             painter.drawLine(QPointF(canvas.left(), y), QPointF(canvas.right(), y))
         self.draw_selection(painter, canvas)
+        self.draw_markers(painter)
         painter.restore()
         self.draw_axes(painter, canvas)
         self.draw_colorbar(painter, canvas)
         # The title may use the width up to the hover text; if it is longer it ends with "…".
         metrics = painter.fontMetrics()
         hover = metrics.horizontalAdvance(self.hover) + 16 if self.hover else 0
-        width = max(self.width() - canvas.left() - 12 - hover, 40)
+        right = canvas.right() + 6 if self.colorbar_label() else self.width() - 12  # not over the colorbar's unit
+        width = max(right - canvas.left() - hover, 40)
         painter.setPen(QColor(self.colors["text"]))
         painter.drawText(QRectF(canvas.left(), 6, width, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                          metrics.elidedText(self.title, Qt.TextElideMode.ElideRight, int(width)))
@@ -461,6 +511,27 @@ class ImagePanel(QWidget):
             painter.drawRect(rect)
             painter.setPen(QPen(accent, 2))
             painter.drawRect(rect)
+
+    def draw_markers(self, painter):
+        """The positions of the spectra: dots in the colours of their curves, with a dark and a light ring so
+        they show on any colormap."""
+        for x, y, color, _label in self.markers:
+            point = self.to_screen(x, y)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(0, 0, 0, 150), 4))
+            painter.drawEllipse(point, 5.5, 5.5)
+            painter.setPen(QPen(QColor(255, 255, 255, 220), 1.5))
+            painter.setBrush(QColor(color))
+            painter.drawEllipse(point, 5.5, 5.5)
+
+    def marker_at(self, position, reach=8):
+        """Label of the spectrum position nearest to a screen point, if close enough."""
+        best, label = reach, None
+        for x, y, _color, name in self.markers:
+            distance = math.hypot(*(lambda p: (p.x(), p.y()))(self.to_screen(x, y) - position))
+            if distance <= best:
+                best, label = distance, name
+        return label
 
     def draw_axes(self, painter, canvas):
         painter.setPen(QPen(QColor(self.colors["border"]), 1))
@@ -501,6 +572,19 @@ class ImagePanel(QWidget):
         values = [(first + i) * step for i in range(int((high - first * step) / step + 1e-9) + 1)]
         return [(v, f"{0.0 if abs(v) < step * 1e-6 else v:.{decimals}f}") for v in values]
 
+    def colorbar_exponent(self):
+        """The power of ten the colorbar labels are divided by: 0 for values from 0.001 to 9999."""
+        peak = max(abs(self.range[0]), abs(self.range[1]))
+        exponent = math.floor(math.log10(peak)) if peak > 0 else 0
+        return 0 if -3 <= exponent <= 3 else exponent
+
+    def colorbar_label(self):
+        """The text above the colorbar: its power of ten and the unit."""
+        if self.range is None:
+            return ""
+        exponent = self.colorbar_exponent()
+        return " ".join(t for t in (f"×10^{exponent}" if exponent else "", self.unit) if t)
+
     def draw_colorbar(self, painter, canvas):
         if self.range is None:
             return
@@ -519,12 +603,9 @@ class ImagePanel(QWidget):
         painter.drawRect(bar)
         painter.setPen(QColor(self.colors["axis"]))
         metrics = painter.fontMetrics()
-        peak = max(abs(low), abs(high))
-        exponent = math.floor(math.log10(peak)) if peak > 0 else 0
-        if -3 <= exponent <= 3:
-            exponent = 0
+        exponent = self.colorbar_exponent()
         scale = 10.0 ** exponent
-        top = " ".join(t for t in (f"×10^{exponent}" if exponent else "", self.unit) if t)
+        top = self.colorbar_label()
         if top:
             painter.drawText(QPointF(bar.left(), bar.top() - 8), top)
         for fraction in (0.0, 0.25, 0.5, 0.75, 1.0):
@@ -626,7 +707,8 @@ class ImagePanel(QWidget):
         if pixel is not None and self.values is not None:
             value = self.values[pixel]
             text += f"  ·  {value:.4g} {self.unit}".rstrip() if np.isfinite(value) else "  ·  no value"
-        return text
+        label = self.marker_at(position)
+        return f"{label}  ·  {text}" if label else text
 
     def contextMenuEvent(self, event):
         if self.qimage is None:
@@ -672,12 +754,15 @@ if pg is not None:
 class LinePlot(QWidget):
     """The line plot, as the spectrum plot of the step scan app."""
 
+    curves_drawn = Signal()  # after the curves were drawn, see item_colors
+
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.colors = {"editor": "#1e1e1e", "text": "#f1f1f1", "axis": "#b0b0b0", "muted": "#a0a0a0", "curve": "#4fc3f7"}
         self.last = None
+        self.item_colors = {}  # colour of every named curve drawn, and None: the colour of a single item
         self.legend = None
         self.limits = {"x": None, "y": None}  # fixed axis limits, None: automatic
         self.curve_colormap = DISTINCT_COLORS
@@ -726,6 +811,7 @@ class LinePlot(QWidget):
 
     def clear(self, message):
         self.last = None
+        self.item_colors = {}
         if self.plot is None:
             return
         self.plot.clear()
@@ -771,12 +857,15 @@ class LinePlot(QWidget):
         for curve, name, color in zip(curves, names, colors):
             self.plot.plot(curve[0], curve[1], pen=pg.mkPen(color, width=width), connect="finite",
                            name=name if count > 1 and name else None)
+        self.item_colors = ({name: color for name, color in zip(names, colors) if name} if count > 1
+                            else {None: colors[0]} if colors else {})
         # A long legend gets columns of LEGEND_ROWS; with too many items it would hide the curves.
         columns = math.ceil(count / LEGEND_ROWS)
         self.legend.setColumnCount(max(columns, 1))
         self.legend.setOffset(self.legend.opts["offset"])  # place it again, now that it has its size
         self.legend.setVisible(1 < count and columns <= 4)
         self.apply_limits(rescale_unlocked=rescale)
+        self.curves_drawn.emit()
 
     def set_curve_colormap(self, name):
         self.curve_colormap = name
@@ -1232,8 +1321,15 @@ class PlotPanel(QSplitter):
         self.main = None  # the one of them in the image
         self.cache = {}
         self.choice = {"group": None, "channel": None}  # chosen in the sidebar, kept for the next entries
+        # Spectra of point measurements: the image shows the scan they were measured on, with their positions.
+        self.scan = None  # read_plot data of that scan, when it is shown
+        self.scan_key = None
+        self.scan_note = ""
+        self.scan_choice = {"group": None, "channel": None}  # its channel, chosen in the image sidebar
+        self.shown_labels = []  # the items in the line plot, in order
         self.colors = None
         self.image.pixel_selected.connect(self.show_pixel)
+        self.line.curves_drawn.connect(self.update_markers)
 
         self.channel_popup = ChannelPopup(self)
         self.channel_popup.group_changed.connect(lambda group: self.choose(group=group))
@@ -1257,7 +1353,11 @@ class PlotPanel(QSplitter):
         self.colormap_popup.range_changed.connect(self.set_color_range)
         self.colormap_popup.clip_changed.connect(self.set_clip)
         image_buttons = self.image_sidebar.buttons
-        image_buttons["channel"].clicked.connect(lambda: self.open_popup(self.channel_popup, image_buttons["channel"]))
+        image_buttons["channel"].clicked.connect(self.open_image_channel)
+        self.scan_popup = ChannelPopup(self)
+        self.scan_popup.group_box.setToolTip("Which data of the scan: AFM or optical")
+        self.scan_popup.group_changed.connect(lambda group: self.choose_scan(group=group))
+        self.scan_popup.channel_changed.connect(lambda channel: self.choose_scan(channel=channel))
         image_buttons["correction"].clicked.connect(
             lambda: self.open_popup(self.correction_popup, image_buttons["correction"]))
         image_buttons["colormap"].clicked.connect(self.open_colormap)
@@ -1337,8 +1437,19 @@ class PlotPanel(QSplitter):
         buttons["correction"].setToolTip("Image correction" + (": " + ", ".join(names[c] for c in corrections)
                                                                if corrections else ""))
 
+    def open_image_channel(self):
+        """The channel of the image: of the scan when it shows the scan of the spectra, else the same choice
+        as in the sidebar of the line plot."""
+        popup = self.scan_popup if self.scan is not None else self.channel_popup
+        self.open_popup(popup, self.image_sidebar.buttons["channel"])
+
+    def choose_scan(self, **choice):
+        self.scan_choice.update({k: v for k, v in choice.items() if v})
+        if self.source:
+            self.show_items(*self.source)
+
     def clear(self, message="Select a field to plot"):
-        self.data = self.frame = None
+        self.data = self.frame = self.scan = None
         self.items = []
         self.image.clear(message)
         self.line.clear("")
@@ -1370,15 +1481,16 @@ class PlotPanel(QSplitter):
         """Plot one item. For an entry or a data group: the channel chosen in the sidebar."""
         self.show_items(path, [item_path], item_path)
 
-    def target(self, h, item_path):
+    def target(self, h, item_path, choice=None):
         """The field to plot for an item, and the data groups and channels the sidebar offers for it."""
+        choice = choice or self.choice
         choices = data_choices(h, item_path)
         if choices is None:
             return item_path, None
         groups, default = choices
-        group = self.choice["group"] if self.choice["group"] in groups else default
+        group = choice["group"] if choice["group"] in groups else default
         channels, signal = channel_names(h[groups[group]])
-        channel = self.choice["channel"] if self.choice["channel"] in channels else signal
+        channel = choice["channel"] if choice["channel"] in channels else signal
         target = f"{groups[group]}/{channel}" if channel else groups[group]
         return target, (list(groups), group, channels, channel)
 
@@ -1420,7 +1532,8 @@ class PlotPanel(QSplitter):
             key, data = self.read(path, target)
             keys.append(key)
             items.append((label, data))
-        self.cache = {key: self.cache[key] for key in keys}  # keep only the selection
+        keys += [self.scan_key] if self.scan_key in self.cache else []
+        self.cache = {key: self.cache[key] for key in keys}  # keep only the selection, and the scan of its spectra
         main = items[item_paths.index(current)]
         if "message" in main[1]:  # the current item has nothing to plot: show the first one that has
             main = next((item for item in items if "message" not in item[1]), main)
@@ -1431,7 +1544,7 @@ class PlotPanel(QSplitter):
     def show_field(self, data):
         if "message" in data:
             return self.clear(data["message"])
-        self.data, self.frame = data, None
+        self.data, self.frame, self.scan = data, None, None
         values, name = data["values"], data["name"]
         if data["rgb"]:
             h, w = values.shape[:2]
@@ -1445,33 +1558,97 @@ class PlotPanel(QSplitter):
             self.update_image_tools()
             return
         if values.ndim == 1:
-            others = len(self.items) - 1
-            self.image.clear(f"{name} has one dimension: it is in the line plot below" if others < 1 else
-                             f"{name} of {len(self.items)} items has one dimension: they are in the line plot below")
-            self.update_image_tools()
+            if not self.show_scan_of_spectra():
+                others = len(self.items) - 1
+                self.image.clear(f"{name} has one dimension: it is in the line plot below" if others < 1 else
+                                 f"{name} of {len(self.items)} items has one dimension: they are in the line plot below")
+                self.update_image_tools()
             self.update_line()
             return
         self.frame = image_frame(data)
         self.show_image()
         self.update_line()
 
+    def show_scan_of_spectra(self):
+        """For spectra of point measurements: show the scan they were measured on (its related scan) in the
+        image, where update_markers marks their positions. False if there is no such scan to show."""
+        spots = [data for _, data in self.items if data.get("position") and data["values"].ndim == 1]
+        current = self.main[1] if self.main else {}
+        related = current.get("related_scan") or next((data["related_scan"] for data in spots
+                                                       if data["related_scan"]), "")
+        if not related:
+            return False
+        path = self.source[0]
+        try:
+            with h5py.File(path, "r") as h:
+                if related not in h:
+                    return False
+                target, choices = self.target(h, related, self.scan_choice)
+        except Exception:
+            return False
+        key, scan = self.read(path, target)
+        if "message" in scan or scan["rgb"] or scan["values"].ndim != 2 or not scan.get("area"):
+            return False
+        notes = []
+        others = sum(1 for data in spots if data["related_scan"] != related)
+        if others:
+            notes.append(f"{others} spectra of other scans not marked")
+        if abs(scan.get("rotation") or 0.0) > 1e-9:
+            notes.append(f"rotated by {scan['rotation']:g}°")
+        self.scan, self.scan_key, self.scan_note = scan, key, "; ".join(notes)
+        buttons = self.image_sidebar.buttons
+        if choices is not None:
+            groups, group, channels, channel = choices
+            self.scan_popup.set_choices(groups, group, channels, channel)
+            buttons["channel"].setEnabled(True)
+            buttons["channel"].setToolTip(f"Channel of the scan: {channel} of {group}")
+        self.frame = image_frame(scan)
+        self.show_image()
+        return True
+
+    def update_markers(self):
+        """Mark the positions of the spectra on their scan, in the colours of their curves."""
+        if self.scan is None:
+            if self.image.markers:
+                self.image.set_markers([])
+            return
+        related = self.scan["path"].split("/")[1]
+        colors = self.line.item_colors
+        markers = []
+        for label, data in self.items:
+            if (label not in self.shown_labels or not data.get("position")
+                    or data["related_scan"].strip("/") != related):
+                continue
+            color = colors.get(None) if None in colors else colors.get(label)
+            if color is not None:
+                position = to_scan_frame(data["position"], self.scan["area"], self.scan.get("rotation") or 0.0)
+                markers.append((*position, color, label))
+        self.image.set_markers(markers)
+
     def show_image(self):
-        """The image of the current item, with the corrections chosen in the sidebar."""
-        data, frame = self.data, self.frame
+        """The image of the current item, or the scan of its spectra, with the corrections chosen in the sidebar."""
+        data, frame = self.scan or self.data, self.frame
         values, name = data["values"], data["name"]
         rows, columns = values.shape[:2]
         corrections = self.corrections()
         image = corrected(data, corrections)
         title = name + ("" if values.ndim == 2 else f"  (mean over {' × '.join(map(str, values.shape[2:]))})")
+        if self.scan is not None:
+            title = f"{data['path'].split('/')[1]} · {title}: where the spectra were measured"
         if corrections:
             title += "  · " + ", ".join({"line_level": "line levelled", "plane_level": "plane levelled"}[c]
                                          for c in corrections)
-        if len(self.items) > 1:
+        if self.scan is not None and self.scan_note:
+            title += f"  ({self.scan_note})"
+        elif self.scan is None and len(self.items) > 1:
             title = f"{title}  ·  {self.main[0].split(' · ')[0]}"  # its entry; the field is in the title
-        mode = frame["mode"]
-        middle = ((rows // 2,) if mode == "row" and data.get("area") else (0,) if mode == "row"
-                  else (rows // 2, columns // 2))
-        self.image.set_image(image, frame["extent"], frame["labels"], title, data["unit"], data["kind"],
+        mode = frame["mode"] if self.scan is None else None  # on the scan of the spectra a click chooses nothing
+        middle = (None if mode is None else (rows // 2,) if mode == "row" and data.get("area")
+                  else (0,) if mode == "row" else (rows // 2, columns // 2))
+        labels = frame["labels"]
+        if self.scan is not None and abs(self.scan.get("rotation") or 0.0) > 1e-9:
+            labels = ("X along the scan (µm)", "Y along the scan (µm)")  # its own frame, turned on the scanner
+        self.image.set_image(image, frame["extent"], labels, title, data["unit"], data["kind"],
                              equal_aspect=frame["equal"], mode=mode, selection=middle)
         self.update_image_tools()
 
@@ -1495,6 +1672,7 @@ class PlotPanel(QSplitter):
         name, y_unit = main["name"], y_unit_of(main)
         title = f"{name}, {where}" if where else name
         if len(self.items) < 2:
+            self.shown_labels = [self.main[0]] if self.main else []
             self.line.show_curves(curves, x_label, x_unit, name, y_unit, title)
             return
         named, skipped, capped, shown = [], 0, 0, []
@@ -1517,6 +1695,7 @@ class PlotPanel(QSplitter):
             notes.append(f"first {MAX_CURVES} curves")
         channels = list(dict.fromkeys(shown))
         y_label = ", ".join(channels) if len(channels) <= 3 else "Signal"
+        self.shown_labels = [name for _, _, name in named if name]
         self.line.show_curves(named, x_label, x_unit, y_label, y_unit, f"{title}  ({', '.join(notes)})")
 
 
