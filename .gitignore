@@ -1,0 +1,22 @@
+# Measurement data and converted files stay out of the repository
+example_files/
+converted/
+*.nxs
+*.h5
+*.hdf5
+*.nxs.part
+*report.html
+*preview*.png
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Editors and system files
+.vscode/
+.idea/
+.DS_Store

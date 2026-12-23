@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Local draft definition, version 0.18. Not an official NeXus (NIAC) definition. -->
+<definition xmlns="http://definition.nexusformat.org/nxdl/3.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" category="application" type="group" name="NXnanoftir" extends="NXobject" xsi:schemaLocation="http://definition.nexusformat.org/nxdl/3.1 ../nxdl.xsd">
+    <symbols>
+        <symbol name="n_position"><doc>Positions along the line; line scans only</doc></symbol>
+        <symbol name="n_y"><doc>Rows of a hyperspectral scan</doc></symbol>
+        <symbol name="n_x"><doc>Columns of a hyperspectral scan</doc></symbol>
+        <symbol name="n_runs"><doc>Number of interferogram runs</doc></symbol>
+        <symbol name="n_depth"><doc>Mirror positions per run</doc></symbol>
+        <symbol name="n_k"><doc>Number of wavenumbers</doc></symbol>
+    </symbols>
+    <doc>
+        nano-FTIR measurement at one tip position (point), along a line (line scan) or on a grid (hyperspectral scan): raw interferograms and derived spectra for all optical demodulation orders.
+        In a line scan, all channel arrays have the position along the line as an additional first dimension (n_position). In a hyperspectral scan they have two: n_y, n_x.
+    </doc>
+    <group type="NXentry">
+        <field name="definition">
+            <attribute name="version"/>
+            <enumeration><item value="NXnanoftir"/></enumeration>
+        </field>
+        <field name="title"/>
+        <field name="start_time" type="NX_DATE_TIME"/>
+        <field name="measurement_type">
+            <enumeration><item value="point"/><item value="line scan"/><item value="hyperspectral scan"/></enumeration>
+        </field>
+        <field name="related_scan" recommended="true">
+            <doc>HDF5 path of the scan NXentry in which this point lies. Found from the headers: the last earlier scan of the same project that contains the position.</doc>
+        </field>
+        <group name="instrument" type="NXinstrument">
+            <group name="scanner_x" type="NXpositioner">
+                <doc>Scanner centre position from the neaspec header: the tip position, or the middle of the line or area.</doc>
+                <field name="value" type="NX_NUMBER" units="NX_LENGTH"/>
+            </group>
+            <group name="scanner_y" type="NXpositioner">
+                <field name="value" type="NX_NUMBER" units="NX_LENGTH"/>
+            </group>
+            <group name="line" type="NXcollection" optional="true">
+                <doc>Line scans only: length, rotation and number of positions. The line is rotated around its middle.</doc>
+            </group>
+            <group name="scan_environment" type="NXenvironment" optional="true">
+                <doc>Hyperspectral scans only: centre, size, rotation and pixels, with the same names as in NXsnom.</doc>
+            </group>
+            <group name="interferometer" type="NXcomponent">
+                <field name="mirror_center" type="NX_NUMBER" units="NX_LENGTH" recommended="true"/>
+                <field name="mirror_travel" type="NX_NUMBER" units="NX_LENGTH" recommended="true"/>
+            </group>
+            <group name="detector" type="NXdetector">
+                <field name="count_time" type="NX_NUMBER" units="NX_TIME" recommended="true"/>
+            </group>
+        </group>
+        <group name="interferogram" type="NXdata">
+            <doc>
+                The groups interferogram, spectrum, normalized_spectrum, fourier_transform and normalization are always present.
+                If a part was not given, its attribute available is false, its arrays have length 0 along the unknown axes and its texts are empty.
+                At least one of the three data groups must be available.
+                Raw data. Channels keep their neaspec names: OnA is the amplitude and OnP the phase of demodulation order n.
+            </doc>
+            <attribute name="available" type="NX_BOOLEAN"/>
+            <attribute name="signal"/>
+            <field name="mirror_position" type="NX_NUMBER" units="NX_LENGTH">
+                <doc>Measured mirror position. Every run has its own axis. Same shape as the channels. The optical path difference is twice this value.</doc>
+            </field>
+            <field name="DATA" type="NX_NUMBER" nameType="any">
+                <doc>[n_runs, n_depth], or [n_position, n_runs, n_depth] in a line scan, or [n_y, n_x, n_runs, n_depth] in a hyperspectral scan.</doc>
+            </field>
+        </group>
+        <group name="spectrum" type="NXdata">
+            <attribute name="available" type="NX_BOOLEAN"/>
+            <attribute name="signal"/>
+            <field name="wavenumber" type="NX_NUMBER" units="NX_WAVENUMBER">
+                <dimensions rank="1"><dim index="1" value="n_k"/></dimensions>
+            </field>
+            <field name="DATA" type="NX_NUMBER" nameType="any">
+                <doc>[n_k], or [n_position, n_k] in a line scan, or [n_y, n_x, n_k] in a hyperspectral scan.</doc>
+            </field>
+        </group>
+        <group name="data_afm" type="NXdata" optional="true">
+            <doc>Hyperspectral scans only: height and mechanical maps [n_y, n_x], one value per position, as exported next to the tables.</doc>
+            <attribute name="available" type="NX_BOOLEAN"/>
+        </group>
+        <group name="data_snom" type="NXdata" optional="true">
+            <doc>Hyperspectral scans only: optical maps [n_y, n_x], one value per position, as exported next to the tables.</doc>
+            <attribute name="available" type="NX_BOOLEAN"/>
+        </group>
+        <group name="fourier_transform" type="NXprocess">
+            <doc>How the spectrum was calculated from the interferogram.</doc>
+            <field name="wavenumber_scaling" type="NX_NUMBER" units="NX_UNITLESS" recommended="true"/>
+            <field name="number_of_averages" type="NX_INT" recommended="true"/>
+        </group>
+        <group name="normalized_spectrum" type="NXdata">
+            <doc>Spectrum divided by the reference spectrum. Amplitudes are ratios, phases are differences.</doc>
+            <attribute name="available" type="NX_BOOLEAN"/>
+            <attribute name="signal"/>
+            <field name="wavenumber" type="NX_NUMBER" units="NX_WAVENUMBER">
+                <dimensions rank="1"><dim index="1" value="n_k"/></dimensions>
+            </field>
+            <field name="DATA" type="NX_NUMBER" nameType="any">
+                <doc>[n_k], or [n_position, n_k] in a line scan, or [n_y, n_x, n_k] in a hyperspectral scan.</doc>
+            </field>
+        </group>
+        <group name="normalization" type="NXprocess">
+            <doc>How the normalized spectrum was made.</doc>
+            <field name="reference_name">
+                <doc>Name of the reference measurement, as written in the export.</doc>
+            </field>
+            <field name="reference_start_time" recommended="true">
+                <doc>ISO 8601 date and time as text; empty if there is no normalized spectrum.</doc>
+            </field>
+            <field name="reference_folder">
+                <doc>Name of the raw data folder of the reference; empty if it is not known. The data of the reference is not stored.</doc>
+            </field>
+        </group>
+        <group name="source_files" type="NXcollection" recommended="true">
+            <doc>Names and SHA-256 checksums of the files this entry was made from.</doc>
+        </group>
+        <group name="neaspec_parameters" type="NXcollection" recommended="true">
+            <doc>Complete vendor header, parsed and verbatim.</doc>
+        </group>
+    </group>
+</definition>

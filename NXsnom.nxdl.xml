@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Local draft definition, version 0.18. Not an official NeXus (NIAC) definition. -->
+<definition xmlns="http://definition.nexusformat.org/nxdl/3.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" category="application" type="group" name="NXsnom" extends="NXobject" xsi:schemaLocation="http://definition.nexusformat.org/nxdl/3.1 ../nxdl.xsd">
+    <symbols>
+        <symbol name="n_y"><doc>Number of pixels in y</doc></symbol>
+        <symbol name="n_x"><doc>Number of pixels in x</doc></symbol>
+    </symbols>
+    <doc>
+        Scan of a scattering-type scanning near-field optical microscope (s-SNOM): AFM and optical images that were measured together.
+        The geometry is stored as given by the instrument: centre, size, rotation and number of pixels. Pixel positions are not stored.
+    </doc>
+    <group type="NXentry">
+        <field name="definition">
+            <attribute name="version"/>
+            <enumeration><item value="NXsnom"/></enumeration>
+        </field>
+        <field name="title"/>
+        <field name="start_time" type="NX_DATE_TIME" recommended="true"/>
+        <field name="experiment_technique">
+            <enumeration><item value="SNOM"/></enumeration>
+        </field>
+        <field name="scan_mode">
+            <doc>
+                Kind of scan, as named by the instrument software, for example "2D (PsHet)" or "Whitelight Imaging".
+                Empty text if it is not known.
+            </doc>
+        </field>
+        <field name="experiment_description" recommended="true"/>
+        <field name="project" optional="true"/>
+        <field name="related_overview">
+            <doc>HDF5 path of the NXentry with the overview picture. Empty text if there is no picture.</doc>
+        </field>
+        <group name="instrument" type="NXinstrument">
+            <group name="scan_environment" type="NXenvironment">
+                <group name="scan_control" type="NXspm_scan_control">
+                    <group name="scan_region" type="NXspm_scan_region">
+                        <field name="scan_offset_value_x" type="NX_NUMBER" units="NX_LENGTH" recommended="true">
+                            <doc>Middle of the image in scanner coordinates. The rotation does not change it.</doc>
+                        </field>
+                        <field name="scan_offset_value_y" type="NX_NUMBER" units="NX_LENGTH" recommended="true"/>
+                        <field name="scan_range_x" type="NX_NUMBER" units="NX_LENGTH" recommended="true">
+                            <doc>Size of the image along its own x axis.</doc>
+                        </field>
+                        <field name="scan_range_y" type="NX_NUMBER" units="NX_LENGTH" recommended="true"/>
+                        <field name="rotation" type="NX_NUMBER" units="NX_ANGLE" recommended="true">
+                            <doc>Rotation of the scan around the middle of the image.</doc>
+                        </field>
+                    </group>
+                    <group name="mesh_scan" type="NXspm_scan_pattern">
+                        <field name="scan_points_x" type="NX_INT"/>
+                        <field name="scan_points_y" type="NX_INT"/>
+                    </group>
+                </group>
+            </group>
+            <group name="source" type="NXsource" optional="true">
+                <doc>Laser source and target wavelength.</doc>
+            </group>
+            <group name="detector" type="NXdetector" optional="true">
+                <field name="count_time" type="NX_NUMBER" units="NX_TIME" recommended="true"/>
+            </group>
+            <group name="cantilever" type="NXspm_cantilever" optional="true">
+                <doc>Tip frequency, amplitudes, quality factor and tip potential.</doc>
+            </group>
+            <group name="feedback" type="NXpid_controller" optional="true"/>
+            <group name="lockin_amplifier" type="NXlockin" optional="true">
+                <doc>Demodulation mode and the modulation of the reference mirror.</doc>
+            </group>
+        </group>
+        <group name="data_afm" type="NXdata" recommended="true">
+            <doc>
+                Topography (Z) and mechanical channels (MnA, MnP). At least one of data_afm and data_snom must be present.
+                Row 0 is the lowest scanner y. Channels of the backward scan direction end in _backward.
+            </doc>
+            <attribute name="signal"/>
+            <field name="DATA" type="NX_NUMBER" nameType="any">
+                <doc>[n_y, n_x]</doc>
+            </field>
+        </group>
+        <group name="data_snom" type="NXdata" recommended="true">
+            <doc>
+                Optical channels. OnA is the amplitude and OnP the phase of demodulation order n.
+                Row 0 is the lowest scanner y. Channels of the backward scan direction end in _backward.
+            </doc>
+            <attribute name="signal"/>
+            <field name="DATA" type="NX_NUMBER" nameType="any">
+                <doc>[n_y, n_x]</doc>
+            </field>
+        </group>
+        <group name="source_files" type="NXcollection" recommended="true">
+            <doc>Names and SHA-256 checksums of the files this entry was made from.</doc>
+        </group>
+        <group name="neaspec_parameters" type="NXcollection" recommended="true">
+            <doc>Complete instrument header, parsed and verbatim.</doc>
+        </group>
+    </group>
+</definition>
