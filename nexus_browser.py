@@ -44,7 +44,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from nexus_plot import PlotPanel
+from nexus_plot import PLOT_STYLE, PlotPanel
 from vs_theme import THEMES, apply_theme, set_dark_title_bar
 
 try:
@@ -625,7 +625,7 @@ class Browser(QMainWindow):
             self.on_item_selected(self.content.currentItem())
 
     def set_theme(self, name):
-        self.colors = apply_theme(QApplication.instance(), name, EXTRA_STYLE)
+        self.colors = apply_theme(QApplication.instance(), name, EXTRA_STYLE + PLOT_STYLE)
         self.theme_actions[name].setChecked(True)
         self.settings.setValue("theme", name)
         set_dark_title_bar(self, name == "Dark")

@@ -11,6 +11,9 @@ What is shown depends on the selected field (a group shows its default signal):
 
 Image: mouse wheel zooms, dragging moves, double-click shows everything again, the arrow keys move the
 chosen row or pixel. Right-click for the colormap.
+
+Sidebar of the line plot, as in the step scan app: the channel (and the data group) to plot when an
+entry or a data group is selected, the axis limits, and the colours of several curves.
 """
 import math
 import os
@@ -18,9 +21,11 @@ import os
 import h5py
 import numpy as np
 from qtpy import API_NAME
-from qtpy.QtCore import QPointF, QRectF, Qt, Signal
-from qtpy.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QRegion
-from qtpy.QtWidgets import QLabel, QMenu, QSizePolicy, QSplitter, QVBoxLayout, QWidget
+from qtpy.QtCore import QLocale, QPoint, QPointF, QRectF, QSize, Qt, Signal
+from qtpy.QtGui import (QBrush, QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+                        QPolygonF, QRegion)
+from qtpy.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
+                            QLabel, QMenu, QPushButton, QSizePolicy, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 os.environ.setdefault("PYQTGRAPH_QT_LIB", API_NAME)  # the same Qt binding as qtpy
 try:
@@ -37,7 +42,30 @@ CURVE_COLORS = ("#f97316", "#22c55e", "#e11d48", "#a855f7", "#eab308",
                 "#14b8a6", "#ec4899", "#84cc16", "#38bdf8", "#94a3b8")
 UNIT_TEXT = {"um": "µm", "1/cm": "cm⁻¹", "deg": "°", "percent": "%"}
 MAX_VALUES = 200_000_000  # larger fields are not read
+DISTINCT_COLORS = "Distinct colors"
+CURVE_COLORMAPS = (DISTINCT_COLORS, "viridis", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "twilight")
+# Fields of a data group that are axes or describe it, not channels to plot
+NOT_CHANNELS = {"wavenumber", "mirror_position", "run", "pixel_size", "scanner_center"}
 _luts = {}
+
+# Style of the sidebar and its popups, added to the theme (same fields as vs_theme.STYLE)
+PLOT_STYLE = """
+#plotSidebar { background: %(panel)s; border: 1px solid %(border)s; border-radius: 6px; }
+#plotSidebar QToolButton { border: 1px solid %(field_border)s; border-radius: 3px; background: transparent; }
+#plotSidebar QToolButton:hover { background: %(hover)s; border-color: %(accent)s; }
+#plotSidebar QToolButton:disabled { border-color: %(border)s; }
+QComboBox { background: %(field)s; border: 1px solid %(field_border)s; padding: 3px 6px; }
+QComboBox:hover, QComboBox:focus { border-color: %(accent)s; }
+QComboBox:disabled { background: %(frame)s; border-color: %(border)s; }
+QComboBox::drop-down { border: none; width: 18px; }
+QComboBox::down-arrow { image: url("%(icons)s/down.svg"); width: 9px; height: 9px; }
+QComboBox QAbstractItemView { background: %(panel)s; border: 1px solid %(border)s; outline: none;
+    selection-background-color: %(selection)s; selection-color: %(selection_text)s; }
+QCheckBox { spacing: 6px; background: transparent; }
+QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid %(field_border)s; background: %(field)s; }
+QCheckBox::indicator:hover { border-color: %(accent)s; }
+QCheckBox::indicator:checked { background: %(accent)s; border-color: %(accent)s; image: url("%(icons)s/check.svg"); }
+"""
 
 
 def text(value):
@@ -81,7 +109,44 @@ def colormap_lut(name):
     return _luts[name]
 
 
+def colormap_colors(name, count):
+    """count colours (hex) spread evenly over a colormap."""
+    lut = colormap_lut(name)
+    positions = np.linspace(0, 255, count).round().astype(int) if count > 1 else [128]
+    return [QColor(*(int(c) for c in lut[i])).name() for i in positions]
+
+
 # -- reading
+
+def data_choices(h, item_path):
+    """({name: path} of the data groups to choose from, the default one) for an entry or a data group.
+
+    None for a field: then the field itself is plotted. Data groups without data (available = False) are left out.
+    """
+    item = h[item_path]
+    if isinstance(item, h5py.Dataset):
+        return None
+    if text(item.attrs.get("NX_class")) == "NXdata":
+        return {item.name.split("/")[-1]: item.name}, item.name.split("/")[-1]
+    groups = {name: group.name for name, group in item.items()
+              if isinstance(group, h5py.Group) and text(group.attrs.get("NX_class")) == "NXdata"
+              and text(group.attrs.get("available", True)) != "False"}
+    if not groups:
+        return None
+    default = text(item.attrs.get("default"))
+    return groups, default if default in groups else next(iter(groups))
+
+
+def channel_names(group):
+    """(the channels of a data group, its signal): the numeric fields shaped like the signal, without the axes."""
+    signal = text(group.attrs.get("signal"))
+    shape = group[signal].shape if signal in group else None
+    skip = NOT_CHANNELS | set(axis_names(group))
+    names = [name for name, field in group.items()
+             if isinstance(field, h5py.Dataset) and name not in skip and field.dtype.kind in "iufb"
+             and field.ndim >= 1 and (shape is None or field.shape == shape)]
+    return names, signal if signal in names else (names[0] if names else "")
+
 
 def resolve_dataset(h, path):
     """The field to plot for an item: the field itself, the signal of an NXdata group, the default of an entry."""
@@ -577,6 +642,8 @@ class LinePlot(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.colors = {"editor": "#1e1e1e", "text": "#f1f1f1", "axis": "#b0b0b0", "muted": "#a0a0a0", "curve": "#4fc3f7"}
         self.last = None
+        self.limits = {"x": None, "y": None}  # fixed axis limits, None: automatic
+        self.curve_colormap = DISTINCT_COLORS
         if pg is None:
             self.plot = None
             layout.addWidget(QLabel("Install pyqtgraph to show the line plot"))
@@ -586,6 +653,7 @@ class LinePlot(QWidget):
         self.plot.setMinimumHeight(120)
         for axis in ("bottom", "left"):
             self.plot.getAxis(axis).enableAutoSIPrefix(False)  # keep cm⁻¹, µm and rad as written
+        # Automatic y scaling fits the data inside the visible x range, so fixing x rescales y to it.
         self.plot.getViewBox().setAutoVisible(y=True)
         layout.addWidget(self.plot)
         self.clear("")
@@ -599,7 +667,7 @@ class LinePlot(QWidget):
             self.plot.getAxis(axis).setPen(colors["axis"])
             self.plot.getAxis(axis).setTextPen(colors["text"])
         if self.last:
-            self.show_curves(*self.last)
+            self.show_curves(*self.last, rescale=False)
 
     def clear(self, message):
         self.last = None
@@ -610,8 +678,15 @@ class LinePlot(QWidget):
         self.plot.setLabel("left", "")
         self.plot.setTitle(message, color=self.colors["muted"], size="10pt")
 
-    def show_curves(self, curves, x_label, x_unit, y_label, y_unit, title):
-        """curves: [(x, y)]. One curve gets the theme colour, several get distinct colours."""
+    def curve_colors(self, count):
+        if count == 1:
+            return [self.colors["curve"]]
+        if self.curve_colormap == DISTINCT_COLORS:
+            return [CURVE_COLORS[i % len(CURVE_COLORS)] for i in range(count)]
+        return colormap_colors(self.curve_colormap, count)
+
+    def show_curves(self, curves, x_label, x_unit, y_label, y_unit, title, rescale=True):
+        """curves: [(x, y)]. One curve gets the theme colour, several the colours chosen in the sidebar."""
         self.last = (curves, x_label, x_unit, y_label, y_unit, title)
         if self.plot is None:
             return
@@ -619,39 +694,425 @@ class LinePlot(QWidget):
         self.plot.setTitle(title, color=self.colors["text"], size="10pt")
         self.plot.setLabel("bottom", x_label, units=x_unit or None)
         self.plot.setLabel("left", y_label, units=y_unit or None)
-        for i, (x, y) in enumerate(curves):
-            color = self.colors["curve"] if len(curves) == 1 else CURVE_COLORS[i % len(CURVE_COLORS)]
+        for (x, y), color in zip(curves, self.curve_colors(len(curves))):
             self.plot.plot(x, y, pen=pg.mkPen(color, width=2 if len(curves) == 1 else 1), connect="finite")
-        self.plot.getViewBox().enableAutoRange()
+        self.apply_limits(rescale_unlocked=rescale)
+
+    def set_curve_colormap(self, name):
+        self.curve_colormap = name
+        if self.last:
+            self.show_curves(*self.last, rescale=False)
+
+    # -- axis limits, as in the step scan app
+    def set_axis_limits(self, axis, limits):
+        """Fix one axis at (low, high), or unlock it (None) without rescaling."""
+        self.limits[axis] = None if limits is None else (float(limits[0]), float(limits[1]))
+        self.apply_limits()
+
+    def apply_limits(self, rescale_unlocked=False):
+        """Hold fixed axes at their limits. Unlocked axes keep their view, unless rescale_unlocked (new data)."""
+        if self.plot is None:
+            return
+        view = self.plot.getViewBox()
+        x_limits, y_limits = self.limits["x"], self.limits["y"]
+        view.setMouseEnabled(x=x_limits is None, y=y_limits is None)  # a fixed axis ignores the mouse
+        for limits, view_axis, set_range in ((x_limits, view.XAxis, view.setXRange), (y_limits, view.YAxis, view.setYRange)):
+            if limits is None:
+                if rescale_unlocked:
+                    view.enableAutoRange(axis=view_axis, enable=True)
+            else:
+                set_range(*limits, padding=0)
+
+    def view_range(self):
+        if self.plot is None:
+            return (0, 1), (0, 1)
+        view = self.plot.getViewBox()
+        view.updateAutoRange()  # automatic scaling is otherwise done at the next paint
+        return view.viewRange()
+
+    def autoscale(self):
+        if self.plot is not None:
+            view = self.plot.getViewBox()
+            view.enableAutoRange(axis=view.XYAxes, enable=True)
+            view.updateAutoRange()
+
+    def autoscale_y(self):
+        """Lock x at the displayed range and fit y to the data inside it. Returns the x limits."""
+        if self.plot is None:
+            return None
+        view = self.plot.getViewBox()
+        view.updateAutoRange()
+        x_limits = tuple(view.viewRange()[0])
+        self.limits.update(x=x_limits, y=None)
+        self.apply_limits()
+        view.enableAutoRange(axis=view.YAxis, enable=True)
+        view.updateAutoRange()
+        return x_limits
+
+
+# -- sidebar, as in the step scan app
+
+class FloatingPanel(QFrame):
+    """Rounded popup that opens beside a sidebar button."""
+
+    def __init__(self, owner, name):
+        super().__init__(owner, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setLocale(QLocale.c())
+        self.setObjectName(name)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._background = "#252526"
+        self._border = "#3f3f46"
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(self._border), 1))
+        painter.setBrush(QColor(self._background))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+
+    def apply_theme(self, colors):
+        self._background, self._border = colors["panel"], colors["border"]
+        name = self.objectName()
+        self.setStyleSheet(f"#{name} {{ background: transparent; border: none; }}"
+                           f"#{name} QLabel {{ color: {colors['text']}; background: transparent; }}")
+        self.update()
+
+    def show_beside(self, button):
+        """Open to the left of the button, its bottom level with the button's bottom."""
+        self.adjustSize()
+        origin = button.mapToGlobal(QPoint(0, 0))
+        screen = button.screen().availableGeometry()
+        x = max(origin.x() - self.width() - 10, screen.left())
+        y = origin.y() + button.height() - self.height()
+        y = min(max(y, screen.top() + 4), screen.bottom() - self.height() - 4)
+        self.move(x, y)
+        self.show()
+
+
+class ChannelPopup(FloatingPanel):
+    """The data group and the channel to plot, for an entry or a data group."""
+
+    group_changed = Signal(str)
+    channel_changed = Signal(str)
+
+    def __init__(self, owner):
+        super().__init__(owner, "channelPopup")
+        layout = QFormLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setVerticalSpacing(6)
+        self.group_box, self.channel_box = QComboBox(), QComboBox()
+        for box in (self.group_box, self.channel_box):
+            box.setMinimumWidth(170)
+            box.setMaxVisibleItems(20)
+        self.group_box.currentTextChanged.connect(self.group_changed)
+        self.channel_box.currentTextChanged.connect(self.channel_changed)
+        self.group_box.setToolTip("Which data of the entry: spectrum, normalized spectrum, interferogram, ...")
+        layout.addRow("Data", self.group_box)
+        layout.addRow("Channel", self.channel_box)
+
+    def set_choices(self, groups, group, channels, channel):
+        for box, items, current in ((self.group_box, groups, group), (self.channel_box, channels, channel)):
+            box.blockSignals(True)
+            box.clear()
+            box.addItems(items)
+            box.setCurrentText(current)
+            box.setEnabled(len(items) > 1)
+            box.blockSignals(False)
+
+
+class AxisLimitsPopup(FloatingPanel):
+    """The limits of the line plot's axes.
+
+    Editing a limit fixes that axis. Unticking "Fixed" only unlocks it: the view stays where it is and the
+    mouse can move it again. "Auto" and "Autoscale Y" rescale on request.
+    """
+
+    limits_changed = Signal(str, object)
+    autoscale_requested = Signal()
+    autoscale_y_requested = Signal()
+
+    def __init__(self, owner):
+        super().__init__(owner, "axisLimitsPopup")
+        layout = QGridLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setHorizontalSpacing(8)
+        layout.setVerticalSpacing(6)
+        layout.addWidget(QLabel("Min"), 0, 1)
+        layout.addWidget(QLabel("Max"), 0, 2)
+        self.min_spins, self.max_spins, self.fixed_boxes = {}, {}, {}
+        for row, axis in enumerate(("x", "y"), start=1):
+            low, high = self.spin(), self.spin()
+            fixed = QCheckBox("Fixed")
+            fixed.setToolTip(f"Keep the {axis} axis at these limits, also for the next fields")
+            layout.addWidget(QLabel(axis.upper()), row, 0)
+            layout.addWidget(low, row, 1)
+            layout.addWidget(high, row, 2)
+            layout.addWidget(fixed, row, 3)
+            self.min_spins[axis], self.max_spins[axis], self.fixed_boxes[axis] = low, high, fixed
+            low.valueChanged.connect(lambda _value, axis=axis: self.limit_edited(axis))
+            high.valueChanged.connect(lambda _value, axis=axis: self.limit_edited(axis))
+            fixed.toggled.connect(lambda checked, axis=axis: self.fixed_toggled(axis, checked))
+        autoscale_y = QPushButton("Autoscale Y")
+        autoscale_y.setToolTip("Lock the x axis at the displayed range and fit y to the data shown")
+        autoscale_y.clicked.connect(self.autoscale_y_requested)
+        auto = QPushButton("Auto")
+        auto.setToolTip("Scale both axes automatically")
+        auto.clicked.connect(self.reset_to_auto)
+        buttons = QHBoxLayout()
+        buttons.addWidget(autoscale_y)
+        buttons.addWidget(auto)
+        layout.addLayout(buttons, 3, 0, 1, 4)
+
+    @staticmethod
+    def spin():
+        spin = QDoubleSpinBox()
+        spin.setLocale(QLocale.c())
+        spin.setDecimals(6)
+        spin.setRange(-1e12, 1e12)
+        spin.setKeyboardTracking(False)
+        spin.setMinimumWidth(120)
+        return spin
+
+    def limit_edited(self, axis):
+        if self.fixed_boxes[axis].isChecked():
+            self.emit(axis)
+        else:
+            self.fixed_boxes[axis].setChecked(True)  # which emits the limits
+
+    def fixed_toggled(self, axis, checked):
+        if checked:
+            self.emit(axis)
+        else:
+            self.limits_changed.emit(axis, None)
+
+    def emit(self, axis):
+        low, high = self.min_spins[axis].value(), self.max_spins[axis].value()
+        if high > low:  # wait until max is above min
+            self.limits_changed.emit(axis, (low, high))
+
+    def set_fixed(self, axis, limits):
+        """Show an axis as fixed at these limits, without reporting it."""
+        for spin, value in zip((self.min_spins[axis], self.max_spins[axis]), limits):
+            spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(False)
+        self.fixed_boxes[axis].blockSignals(True)
+        self.fixed_boxes[axis].setChecked(limits is not None)
+        self.fixed_boxes[axis].blockSignals(False)
+
+    def reset_to_auto(self):
+        for box in self.fixed_boxes.values():
+            box.setChecked(False)
+        self.autoscale_requested.emit()
+
+    def show_view_range(self, x_range, y_range):
+        """Show the plotted range in the editors of the axes that are not fixed."""
+        for axis, (low, high) in (("x", x_range), ("y", y_range)):
+            if self.fixed_boxes[axis].isChecked():
+                continue
+            decimals = max(2, min(9, 3 - math.floor(math.log10(abs(high - low))))) if high != low else 6
+            for spin, value in ((self.min_spins[axis], low), (self.max_spins[axis], high)):
+                spin.blockSignals(True)
+                spin.setDecimals(decimals)
+                spin.setSingleStep(10.0 ** -max(decimals - 2, 0))
+                spin.setValue(value)
+                spin.blockSignals(False)
+
+
+class CurveColorsPopup(FloatingPanel):
+    """Colours of several curves, e.g. the runs of an interferogram."""
+
+    changed = Signal(str)
+
+    def __init__(self, owner):
+        super().__init__(owner, "curveColorsPopup")
+        layout = QFormLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        self.box = QComboBox()
+        self.box.addItems(CURVE_COLORMAPS)
+        self.box.setMinimumWidth(150)
+        self.box.setToolTip("Distinct colors, or a colormap spread over the curves in their order")
+        self.box.currentTextChanged.connect(self.changed)
+        layout.addRow("Colors", self.box)
+
+
+def tool_icon(tool, colors):
+    """The icons of the sidebar buttons, drawn as in the step scan app."""
+    pixmap = QPixmap(28, 28)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor(colors["text"]), 2))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    accent = colors["accent"]
+    if tool == "channel":
+        for offset, color in ((0, "#f97316"), (4, accent), (8, colors["text"])):
+            painter.setBrush(QColor(color))
+            painter.drawRoundedRect(QRectF(5, 5 + offset, 16, 8), 2, 2)
+    elif tool == "axis_limits":
+        painter.drawLine(QPointF(6, 4), QPointF(6, 22))
+        painter.drawLine(QPointF(6, 22), QPointF(24, 22))
+        painter.setPen(QPen(QColor(accent), 2))
+        painter.drawPolyline(QPolygonF([QPointF(8, 18), QPointF(12, 10), QPointF(16, 15), QPointF(21, 7)]))
+        painter.setPen(QPen(QColor("#f97316"), 1.5, Qt.PenStyle.DashLine))
+        painter.drawLine(QPointF(10, 5), QPointF(10, 21))
+        painter.drawLine(QPointF(22, 5), QPointF(22, 21))
+    elif tool == "curve_colors":
+        for offset, color in ((0, "#440154"), (5, "#21918c"), (10, "#fde725")):
+            painter.setPen(QPen(QColor(color), 2))
+            painter.drawPolyline(QPolygonF([QPointF(4, 12 + offset), QPointF(9, 6 + offset), QPointF(15, 10 + offset),
+                                            QPointF(20, 4 + offset), QPointF(24, 8 + offset)]))
+    painter.end()
+    return QIcon(pixmap)
+
+
+class Sidebar(QFrame):
+    """The column of tool buttons beside the line plot."""
+
+    TOOLS = (("channel", "Channel"), ("axis_limits", "Axis limits"), ("curve_colors", "Colors of several curves"))
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("plotSidebar")
+        self.setFixedWidth(58)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+        self.buttons = {}
+        for tool, tip in self.TOOLS:
+            button = QToolButton()
+            button.setIconSize(QSize(28, 28))
+            button.setToolTip(tip)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setFixedSize(42, 42)
+            layout.addWidget(button)
+            self.buttons[tool] = button
+        layout.addStretch(1)
+
+    def set_theme(self, colors):
+        for tool, button in self.buttons.items():
+            button.setIcon(tool_icon(tool, colors))
 
 
 # -- the panel
 
 class PlotPanel(QSplitter):
-    """Image on top, line plot below. A row or pixel chosen in the image is shown in the line plot."""
+    """Image on top, line plot with its sidebar below. A row or pixel chosen in the image is shown in the line plot."""
 
     def __init__(self, parent=None):
         super().__init__(Qt.Orientation.Vertical, parent)
         self.setChildrenCollapsible(False)
         self.image = ImagePanel()
         self.line = LinePlot()
+        self.sidebar = Sidebar()
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 6, 6)
+        layout.setSpacing(8)
+        layout.addWidget(self.line, 1)
+        layout.addWidget(self.sidebar)
         self.addWidget(self.image)
-        self.addWidget(self.line)
+        self.addWidget(row)
         self.setStretchFactor(0, 3)
         self.setStretchFactor(1, 2)
         self.data = None
+        self.source = None  # (file, item) shown
+        self.choice = {"group": None, "channel": None}  # chosen in the sidebar, kept for the next entries
+        self.colors = None
         self.image.pixel_selected.connect(self.show_pixel)
 
+        self.channel_popup = ChannelPopup(self)
+        self.channel_popup.group_changed.connect(lambda group: self.choose(group=group))
+        self.channel_popup.channel_changed.connect(lambda channel: self.choose(channel=channel))
+        self.limits_popup = AxisLimitsPopup(self)
+        self.limits_popup.limits_changed.connect(self.line.set_axis_limits)
+        self.limits_popup.autoscale_requested.connect(self.autoscale)
+        self.limits_popup.autoscale_y_requested.connect(self.autoscale_y)
+        self.colors_popup = CurveColorsPopup(self)
+        self.colors_popup.changed.connect(self.line.set_curve_colormap)
+        buttons = self.sidebar.buttons
+        buttons["channel"].clicked.connect(lambda: self.open_popup(self.channel_popup, buttons["channel"]))
+        buttons["axis_limits"].clicked.connect(self.open_limits)
+        buttons["curve_colors"].clicked.connect(lambda: self.open_popup(self.colors_popup, buttons["curve_colors"]))
+        self.set_channel_choices(None)
+
     def set_theme(self, colors):
+        self.colors = colors
         self.image.set_theme(colors)
         self.line.set_theme(colors)
+        self.sidebar.set_theme(colors)
+
+    def open_popup(self, popup, button):
+        if self.colors:
+            popup.apply_theme(self.colors)
+        popup.show_beside(button)
+
+    def open_limits(self):
+        self.limits_popup.show_view_range(*self.line.view_range())
+        self.open_popup(self.limits_popup, self.sidebar.buttons["axis_limits"])
+
+    def autoscale(self):
+        self.line.limits.update(x=None, y=None)
+        self.line.apply_limits()
+        self.line.autoscale()
+        self.limits_popup.show_view_range(*self.line.view_range())
+
+    def autoscale_y(self):
+        x_limits = self.line.autoscale_y()
+        if x_limits is not None:
+            self.limits_popup.set_fixed("x", x_limits)
+            self.limits_popup.fixed_boxes["y"].blockSignals(True)
+            self.limits_popup.fixed_boxes["y"].setChecked(False)
+            self.limits_popup.fixed_boxes["y"].blockSignals(False)
+            self.limits_popup.show_view_range(*self.line.view_range())
 
     def clear(self, message="Select a field to plot"):
         self.data = None
         self.image.clear(message)
         self.line.clear("")
 
+    def set_channel_choices(self, choices):
+        """Offer the data groups and channels of the selected entry or data group; None: a field is selected."""
+        button = self.sidebar.buttons["channel"]
+        if choices is None:
+            button.setEnabled(False)
+            button.setToolTip("Channel: select an entry or a data group to choose which of its channels to plot")
+            self.channel_popup.hide()
+            return
+        groups, group, channels, channel = choices
+        self.channel_popup.set_choices(groups, group, channels, channel)
+        button.setEnabled(True)
+        button.setToolTip(f"Channel: {channel} of {group}")
+
+    def choose(self, **choice):
+        """Plot the chosen data group or channel. The last channel chosen is kept for other data groups
+        and entries that have it; the others show their signal."""
+        self.choice.update({k: v for k, v in choice.items() if v})
+        if self.source:
+            self.show_item(*self.source)
+
     def show_item(self, path, item_path):
+        """Plot an item. For an entry or a data group: the channel chosen in the sidebar."""
+        self.source = (path, item_path)
+        try:
+            with h5py.File(path, "r") as h:
+                choices = data_choices(h, item_path)
+                if choices is None:
+                    self.set_channel_choices(None)
+                    target = item_path
+                else:
+                    groups, default = choices
+                    group = self.choice["group"] if self.choice["group"] in groups else default
+                    channels, signal = channel_names(h[groups[group]])
+                    channel = self.choice["channel"] if self.choice["channel"] in channels else signal
+                    self.set_channel_choices((list(groups), group, channels, channel))
+                    target = f"{groups[group]}/{channel}" if channel else groups[group]
+        except Exception as error:
+            return self.clear(f"Could not be read: {error}")
+        self.show_field(path, target)
+
+    def show_field(self, path, item_path):
         try:
             data = read_plot(path, item_path)
         except Exception as error:
