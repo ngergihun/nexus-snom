@@ -3,7 +3,7 @@
     python nexus_browser.py                 start in the folder used last time
     python nexus_browser.py FOLDER_OR_FILE  start in this folder, or open this file
 
-Left: the folders, with only the NeXus files in them. Right of it: the content of the selected file,
+Left: the folders, with only the NeXus files in them (the panel collapses to a strip: Ctrl/⌘+B). Right of it: the content of the selected file,
 with the NeXus class, type, shape, unit and value of every group and field. Below: the attributes and
 the full value of the selected item. On the right: an image and a line plot of the selected item
 (see nexus_plot.py). Ctrl/⌘-click and Shift-click select several items, e.g. several nanoFTIR entries,
@@ -21,8 +21,9 @@ from dataclasses import dataclass, field
 
 import h5py
 import numpy as np
-from qtpy.QtCore import QDir, QSettings, QSize, QSortFilterProxyModel, Qt, QTimer, Signal
-from qtpy.QtGui import QAction, QActionGroup, QBrush, QColor, QGuiApplication, QKeySequence
+from qtpy.QtCore import QDir, QPointF, QRectF, QSettings, QSize, QSortFilterProxyModel, Qt, QTimer, Signal
+from qtpy.QtGui import (QAction, QActionGroup, QBrush, QColor, QGuiApplication, QIcon, QKeySequence, QPainter, QPen,
+                        QPixmap)
 from qtpy.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -36,8 +37,10 @@ from qtpy.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
+    QStackedWidget,
     QStyle,
     QTextBrowser,
+    QToolButton,
     QTreeView,
     QTreeWidget,
     QTreeWidgetItem,
@@ -458,6 +461,11 @@ def details_html(path, node, muted="#808080"):
 
 # Rules for the parts of this window, added to the theme. Same fields as vs_theme.STYLE.
 EXTRA_STYLE = """
+#dockTitle { background: %(frame)s; border: 1px solid %(border)s; border-bottom: 2px solid %(accent)s; }
+#dockTitle QLabel { background: transparent; }
+#dockTitle QToolButton { background: transparent; border: none; padding: 2px; }
+#dockTitle QToolButton:hover { background: %(hover)s; }
+#collapsedStrip { background: %(panel)s; border: 1px solid %(border)s; border-top: none; }
 #panelTitle { background: %(frame)s; padding: 6px 8px; border: 1px solid %(border)s; border-bottom: 2px solid %(accent)s; }
 #addressBar { background: %(field)s; border: 1px solid %(field_border)s; }
 #toolWindow #crumb { color: %(text)s; }
@@ -468,6 +476,108 @@ QTextBrowser { background: %(panel)s; border: none; }
 QHeaderView::up-arrow { image: url("%(icons)s/up.svg"); width: 9px; height: 9px; subcontrol-position: center right; }
 QHeaderView::down-arrow { image: url("%(icons)s/down.svg"); width: 9px; height: 9px; subcontrol-position: center right; }
 """
+
+
+def line_icon(path, color, size=12):
+    """An icon of straight strokes, as the icons of the theme: path is a list of polylines of (x, y) in 0..12."""
+    scale = 2  # sharp on high-resolution screens
+    pixmap = QPixmap(size * scale, size * scale)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor(color), 1.4 * scale * size / 12))
+    for line in path:
+        points = [QPointF(x * scale * size / 12, y * scale * size / 12) for x, y in line]
+        for a, b in zip(points, points[1:]):
+            painter.drawLine(a, b)
+    painter.end()
+    pixmap.setDevicePixelRatio(scale)
+    return QIcon(pixmap)
+
+
+ICON_PATHS = {
+    "collapse": [[(7.5, 2.5), (4, 6), (7.5, 9.5)]], "expand": [[(4.5, 2.5), (8, 6), (4.5, 9.5)]],
+    "close": [[(3, 3), (9, 9)], [(9, 3), (3, 9)]],
+    "float": [[(2.5, 3), (9.5, 3), (9.5, 9.5), (2.5, 9.5), (2.5, 3)], [(2.5, 4), (9.5, 4)]],
+}
+
+
+class DockTitle(QFrame):
+    """Title bar of a dock that can collapse to a narrow strip, in the look of the other dock titles.
+
+    Expanded: a collapse button, the title, float and close buttons. Collapsed: only a button to expand."""
+
+    collapse_clicked = Signal()
+
+    def __init__(self, dock):
+        super().__init__()
+        self.setObjectName("dockTitle")
+        self.dock = dock
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 3, 4, 3)
+        layout.setSpacing(2)
+        self.toggle = QToolButton()
+        self.toggle.clicked.connect(self.collapse_clicked.emit)
+        self.label = QLabel(dock.windowTitle())
+        self.float_button = QToolButton()
+        self.float_button.setToolTip("Float")
+        self.float_button.clicked.connect(lambda: dock.setFloating(not dock.isFloating()))
+        self.close_button = QToolButton()
+        self.close_button.setToolTip("Close (View menu to show it again)")
+        self.close_button.clicked.connect(dock.close)
+        for button in (self.toggle, self.float_button, self.close_button):
+            button.setIconSize(QSize(12, 12))  # as the buttons of the other dock titles
+        layout.addWidget(self.toggle)
+        layout.addWidget(self.label, 1)
+        layout.addWidget(self.float_button)
+        layout.addWidget(self.close_button)
+        self.collapsed = False
+        self.color = "#f1f1f1"
+        self.set_collapsed(False)
+
+    def set_theme(self, colors):
+        self.color = colors["text"]
+        self.float_button.setIcon(line_icon(ICON_PATHS["float"], self.color))
+        self.close_button.setIcon(line_icon(ICON_PATHS["close"], self.color))
+        self.set_collapsed(self.collapsed)
+
+    def set_collapsed(self, collapsed):
+        self.collapsed = collapsed
+        for widget in (self.label, self.float_button, self.close_button):
+            widget.setVisible(not collapsed)
+        self.toggle.setIcon(line_icon(ICON_PATHS["expand" if collapsed else "collapse"], self.color))
+        self.toggle.setToolTip(f"{'Expand' if collapsed else 'Collapse'} the {self.dock.windowTitle().lower()} (Ctrl+B)")
+
+
+class CollapsedStrip(QWidget):
+    """What a collapsed dock shows: its title written downwards. A click expands it."""
+
+    clicked = Signal()
+
+    def __init__(self, title):
+        super().__init__()
+        self.setObjectName("collapsedStrip")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.title = title
+        self.color = "#a0a0a0"
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(f"Expand the {title.lower()} (Ctrl+B)")
+
+    def set_theme(self, colors):
+        self.color = colors["muted"]
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setPen(QColor(self.color))
+        painter.translate(self.width() / 2 + 5, 12)
+        painter.rotate(90)
+        painter.drawText(QRectF(0, 0, max(self.height() - 24, 10), 14), Qt.AlignmentFlag.AlignLeft, self.title)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
 
 
 def tool_window(*widgets, margins=6):
@@ -501,6 +611,7 @@ class Browser(QMainWindow):
         self.folder = folder
 
         self.explorer = self.add_dock("Explorer", self.explorer_panel(folder), Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.make_collapsible(self.explorer)
         self.setCentralWidget(self.content_panel())
         self.details_dock = self.add_dock("Details", self.details_panel(), Qt.DockWidgetArea.BottomDockWidgetArea)
         self.plot = PlotPanel()
@@ -526,6 +637,8 @@ class Browser(QMainWindow):
             self.restoreState(self.settings.value("state"))
         theme = self.settings.value("theme", "Dark")
         self.set_theme(theme if theme in THEMES else "Dark")
+        if str(self.settings.value("explorer_collapsed", "false")).lower() == "true":
+            self.set_explorer_collapsed(True)
 
         self.jump_to_folder(folder)
         if start and start.is_file():
@@ -540,6 +653,47 @@ class Browser(QMainWindow):
         dock.setWidget(widget)
         self.addDockWidget(area, dock)
         return dock
+
+    COLLAPSED_WIDTH = 30
+
+    def make_collapsible(self, dock):
+        """The explorer can collapse to a strip at the side of the window, to leave the room to the content and
+        the plot, as the side bar of Visual Studio Code."""
+        self.explorer_title = DockTitle(dock)
+        self.explorer_title.collapse_clicked.connect(lambda: self.set_explorer_collapsed(not self.explorer_collapsed))
+        dock.setTitleBarWidget(self.explorer_title)
+        self.explorer_strip = CollapsedStrip(dock.windowTitle())
+        self.explorer_strip.clicked.connect(lambda: self.set_explorer_collapsed(False))
+        self.explorer_stack = QStackedWidget()
+        self.explorer_stack.addWidget(dock.widget())
+        self.explorer_stack.addWidget(self.explorer_strip)
+        dock.setWidget(self.explorer_stack)
+        self.explorer_collapsed = False
+        self.explorer_width = int(self.settings.value("explorer_width", 400))
+
+    def set_explorer_collapsed(self, collapsed):
+        dock = self.explorer
+        if collapsed == self.explorer_collapsed:
+            return
+        if collapsed:
+            if dock.isFloating():  # back to the side; it opens again as wide as it was there
+                dock.setFloating(False)
+            elif dock.isVisible():
+                self.explorer_width = max(dock.width(), 150)
+                self.settings.setValue("explorer_width", self.explorer_width)
+            dock.show()
+            self.explorer_stack.setCurrentIndex(1)
+            dock.setFixedWidth(self.COLLAPSED_WIDTH)
+        else:
+            self.explorer_stack.setCurrentIndex(0)
+            dock.setMinimumWidth(0)
+            dock.setMaximumWidth(16777215)  # QWIDGETSIZE_MAX
+            dock.show()
+            self.resizeDocks([dock], [self.explorer_width], Qt.Orientation.Horizontal)
+        self.explorer_collapsed = collapsed
+        self.explorer_title.set_collapsed(collapsed)
+        self.collapse_action.setChecked(collapsed)
+        self.settings.setValue("explorer_collapsed", collapsed)
 
     def explorer_panel(self, folder):
         bar = QHBoxLayout()
@@ -620,6 +774,10 @@ class Browser(QMainWindow):
         file_menu.addAction("E&xit", self.close, QKeySequence.StandardKey.Quit)
         view_menu = self.menuBar().addMenu("&View")
         view_menu.addAction(self.explorer.toggleViewAction())
+        self.collapse_action = view_menu.addAction("Collapse Explorer")
+        self.collapse_action.setCheckable(True)
+        self.collapse_action.setShortcut(QKeySequence("Ctrl+B"))
+        self.collapse_action.triggered.connect(lambda checked: self.set_explorer_collapsed(checked))
         view_menu.addAction(self.details_dock.toggleViewAction())
         view_menu.addAction(self.plot_dock.toggleViewAction())
         view_menu.addSeparator()
@@ -646,6 +804,8 @@ class Browser(QMainWindow):
         self.settings.setValue("theme", name)
         set_dark_title_bar(self, name == "Dark")
         self.content.empty_brush = QBrush(QColor(self.colors["disabled"]))
+        self.explorer_title.set_theme(self.colors)
+        self.explorer_strip.set_theme(self.colors)
         self.plot.set_theme(self.colors)
         if self.root is not None:  # draw the greyed entries and the details in the new colours
             self.content.show_structure(self.root)
