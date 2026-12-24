@@ -1,6 +1,6 @@
 """Browse folders of NeXus files and look inside them.
 
-    python nexus_browser.py                 start in the folder used last time
+    python nexus_browser.py                 open example_session.nxs, the example next to this script
     python nexus_browser.py FOLDER_OR_FILE  start in this folder, or open this file
 
 Left: the folders, with only the NeXus files in them (the panel collapses to a strip: Ctrl/⌘+B). Right of it: the content of the selected file,
@@ -57,6 +57,7 @@ except ImportError:
     from qtpy.QtGui import QFileSystemModel
 
 EXTENSIONS = {".nxs", ".nx", ".nx5", ".h5", ".hdf5", ".hdf"}
+EXAMPLE = pathlib.Path(__file__).resolve().with_name("example_session.nxs")  # opened when no file is given
 Policy = QSizePolicy.Policy
 
 
@@ -915,7 +916,7 @@ class Browser(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("NeXus SNOM browser")
-    window = Browser(sys.argv[1] if len(sys.argv) > 1 else None)
+    window = Browser(sys.argv[1] if len(sys.argv) > 1 else EXAMPLE if EXAMPLE.is_file() else None)
     window.show()
     sys.exit(app.exec())
 

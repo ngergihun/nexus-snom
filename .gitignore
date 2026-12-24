@@ -2,6 +2,7 @@
 example_files/
 converted/
 *.nxs
+!example_session.nxs
 *.h5
 *.hdf5
 *.nxs.part
