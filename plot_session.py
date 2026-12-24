@@ -105,6 +105,29 @@ def has(entry, part):
     return part in entry and bool(entry[part].attrs.get("available", True))
 
 
+def in_range(k, a, what):
+    """Which wavenumbers k to show: those in a.range, or all of them if none is in it."""
+    use = (k >= a.range[0]) & (k <= a.range[1])
+    if use.any() or not len(k):
+        return use
+    print(f"note: {what}: no wavenumber between {a.range[0]:g} and {a.range[1]:g} 1/cm, showing all "
+          f"({np.nanmin(k):g} to {np.nanmax(k):g} 1/cm); choose others with --range")
+    return np.ones(len(k), bool)
+
+
+def limits(values, percent, symmetric=False):
+    """Colour limits that leave out outliers; (0, 1) if there is no value to go by."""
+    values = values.compressed() if np.ma.isMaskedArray(values) else np.ravel(values)
+    values = values[np.isfinite(values)]
+    if not len(values):
+        return (-1.0, 1.0) if symmetric else (0.0, 1.0)
+    if symmetric:
+        limit = float(np.percentile(abs(values), percent[1])) or 1.0
+        return -limit, limit
+    lo, hi = (float(v) for v in np.percentile(values, percent))
+    return (lo, hi) if hi > lo else (lo - 0.5, lo + 0.5)
+
+
 def plot_spectra(fig, points, a):
     """One small panel per point, all on the same scale, so that they can be compared."""
     points = [p for p in points if has(p, "normalized_spectrum") or has(p, "spectrum")]
@@ -119,7 +142,7 @@ def plot_spectra(fig, points, a):
             ax.set_title(f"{n}  {text(p, 'title')} (normalized only)", fontsize=9, color=INK, loc="left")
             continue
         k = p[f"{group}/wavenumber"][()]
-        use = (k >= a.range[0]) & (k <= a.range[1])
+        use = in_range(k, a, text(p, "title"))
         ax.plot(k[use], p[f"{group}/{a.channel}A"][()][use], color=LINE, lw=1.6)
         ax.set_title(f"{n}  {text(p, 'title')}", fontsize=9, color=INK, loc="left")
         ax.grid(color="#e4e3df", lw=0.6)
@@ -285,7 +308,7 @@ def plot_linescan(entry, a, output):
     """Height, amplitude and phase along a line, or at the positions of a hyperspectral scan, row by row."""
     group = entry["normalized_spectrum" if has(entry, "normalized_spectrum") else "spectrum"]
     k, (position, label) = group["wavenumber"][()], positions(entry)
-    use = (k >= a.range[0]) & (k <= a.range[1])
+    use = in_range(k, a, text(entry, "title"))
     amplitude, phase = (group[a.channel + c][()].reshape(-1, len(k))[:, use] for c in "AP")
     empty = amplitude == 0  # no value in the export
     amplitude, phase = np.ma.masked_where(empty, amplitude), np.ma.masked_where(empty, phase)
@@ -304,8 +327,8 @@ def plot_linescan(entry, a, output):
 
     normalized = group.name.endswith("normalized_spectrum")
     reference = f"normalized to {text(entry, 'normalization/reference_name')}" if normalized else "(a.u.)"
-    lo, hi = np.nanpercentile(amplitude.compressed(), (1, 99))
-    limit = np.nanpercentile(abs(phase.compressed()), 99)
+    lo, hi = limits(amplitude, (1, 99))
+    limit = limits(phase, (1, 99), symmetric=True)[1]
     panels = [(amplitude, f"{a.channel}A {reference}", dict(cmap="Blues", vmin=lo, vmax=hi)),
               (phase, f"{a.channel}P (rad)", dict(cmap="RdBu_r", vmin=-limit, vmax=limit))]
     for ax, (values, title, style) in zip(axes[1:], panels):
