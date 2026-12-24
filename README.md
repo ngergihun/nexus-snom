@@ -1,6 +1,18 @@
 # nexus-snom
 
-Stores a neaspec s-SNOM / nano-FTIR session in one NeXus (HDF5) file.
+Stores a neaspec s-SNOM / nano-FTIR data in NeXus (HDF5) files. Can store scans, spectra, interferogram individually or an entire location/session consisting of multiple point,line/hyperspectral scan, snom images, overview maps.
+
+Advantages:
+- Data organization: everything that belongs together is kept in a single file. The 232 raw files of the example session become one file, `example_session.nxs`, with one entry for each scan, spectrum, line scan, hyperspectral scan and overview picture.
+- Data size: since NeXus (`.nxs`) is based on HDF5, it inherits its binary storage and compression. The 33.5 MB of the example session take 13.7 MB, and another session of 55.8 MB takes 18.3 MB, with the same values as in the text files.
+- Reading speed: binary data is read much faster than plain text. All interferograms of the example hyperspectral scan, a 10 MB text file, load in 37 ms instead of 88 ms with pandas. The interferograms of a single pixel load in under 1 ms, without reading the rest of the file.
+- Self-describing: every array carries its units, axes and NeXus class, so a file can be read without knowing the neaspec export format. The definitions `NXsnom` and `NXnanoftir` describe what is where.
+- Linked measurements: each point spectrum, line scan and hyperspectral scan names the scan it was measured on (`related_scan`). The link is found from the positions, sizes and rotations in the headers. Normalized spectra keep the name, time and folder of their reference.
+- Same structure every time: points, line scans and hyperspectral scans always have the same groups. A part without data is empty, and its attribute `available` is `False`, so one script works for every file.
+- Nothing calculated, nothing left out: the values are stored as they are in the exports, without corrections or calculated positions, together with every header parameter (`neaspec_parameters`) and the header text itself.
+- Traceable: the names and SHA-256 checksums of the raw files are stored, so you can always check which export an entry came from.
+- Open standard: HDF5 files can be read in Python (h5py), MATLAB, Julia, C and other languages, and opened in viewers such as HDFView or H5Web. This suits archiving and sharing data (FAIR).
+- Tools included: a converter app, a browser that shows scans with the positions of their spectra, and a preview script.
 
 ## Use
 
