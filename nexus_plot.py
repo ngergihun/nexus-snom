@@ -881,6 +881,7 @@ class LinePlot(QWidget):
         self.legend = None
         self.limits = {"x": None, "y": None}  # fixed axis limits, None: automatic
         self.curve_colormap = DISTINCT_COLORS
+        self.show_average = False  # draw the average of the curves with their standard deviation instead
         if pg is None:
             self.plot = None
             layout.addWidget(QLabel("Install pyqtgraph to show the line plot"))
@@ -959,6 +960,8 @@ class LinePlot(QWidget):
         self.set_title(title, self.colors["text"])
         self.plot.setLabel("bottom", x_label, units=x_unit or None)
         self.plot.setLabel("left", y_label, units=y_unit or None)
+        if self.show_average and curves:
+            return self.draw_average(curves, title, rescale)
         names = [curve[2] if len(curve) > 2 else None for curve in curves]
         count = sum(1 for name in names if name)
         if count > 1:
@@ -981,6 +984,38 @@ class LinePlot(QWidget):
         self.legend.setVisible(1 < count and columns <= 4)
         self.apply_limits(rescale_unlocked=rescale)
         self.curves_drawn.emit()
+
+    def draw_average(self, curves, title, rescale):
+        """The average of the curves, with a band of ± one standard deviation around it."""
+        found = average_of(curves)
+        if found is None:
+            self.set_title(f"{title}  (no values to average)", self.colors["muted"])
+            self.item_colors = {}
+            self.curves_drawn.emit()
+            return
+        x, mean, std, count = found
+        color = QColor(self.colors["curve"])
+        band = QColor(color)
+        band.setAlpha(70)
+        lower = self.plot.plot(x, mean - std, pen=pg.mkPen(None))
+        upper = self.plot.plot(x, mean + std, pen=pg.mkPen(None))
+        self.plot.addItem(pg.FillBetweenItem(lower, upper, brush=pg.mkBrush(band)))
+        self.plot.plot(x, mean, pen=pg.mkPen(color, width=2), name=f"Average of {count} curves" if count > 1 else None)
+        if count > 1:  # one curve is its own average, without a band
+            sample = pg.PlotDataItem([], [], pen=pg.mkPen(None), fillLevel=0, fillBrush=pg.mkBrush(band))
+            self.legend.addItem(sample, "± 1 standard deviation")
+            self.legend.setOffset(self.legend.opts["offset"])
+        self.legend.setVisible(count > 1)
+        self.set_title(f"{title}  · average of {count} {'curve' if count == 1 else 'curves'} ± standard deviation",
+                       self.colors["text"])
+        self.item_colors = {None: color.name()}  # the positions on the scan get the colour of the average
+        self.apply_limits(rescale_unlocked=rescale)
+        self.curves_drawn.emit()
+
+    def set_average(self, on):
+        self.show_average = bool(on)
+        if self.last:
+            self.show_curves(*self.last, rescale=True)
 
     def set_curve_colormap(self, name):
         self.curve_colormap = name
@@ -1032,6 +1067,38 @@ class LinePlot(QWidget):
         view.enableAutoRange(axis=view.YAxis, enable=True)
         view.updateAutoRange()
         return x_limits
+
+
+def average_of(curves):
+    """(x, mean, standard deviation, number of curves) of curves [(x, y, ...)], or None without values.
+
+    Curves on the same x are averaged point by point; others are first interpolated onto the x of the first
+    curve, inside the range each of them covers. Missing values are left out. The standard deviation is that
+    of the sample (n - 1); it is 0 where only one curve has a value."""
+    xs = [np.asarray(curve[0], dtype=float) for curve in curves]
+    ys = [np.asarray(curve[1], dtype=float) for curve in curves]
+    x = xs[0]
+    if all(a.shape == x.shape and np.allclose(a, x, equal_nan=True) for a in xs) and all(y.shape == x.shape for y in ys):
+        stack = np.vstack(ys)
+    else:
+        rows = []
+        for a, y in zip(xs, ys):
+            ok = np.isfinite(a) & np.isfinite(y)
+            row = np.full(x.shape, np.nan)
+            if ok.sum() >= 2:
+                order = np.argsort(a[ok])
+                row = np.interp(x, a[ok][order], y[ok][order], left=np.nan, right=np.nan)
+            rows.append(row)
+        stack = np.vstack(rows)
+    counts = np.isfinite(stack).sum(axis=0)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mean = np.nanmean(stack, axis=0)
+        std = np.where(counts > 1, np.nanstd(stack, axis=0, ddof=1), 0.0)
+    keep = np.isfinite(x) & np.isfinite(mean)
+    if not keep.any():
+        return None
+    return x[keep], mean[keep], np.nan_to_num(std[keep]), len(curves)
 
 
 # -- sidebar, as in the step scan app
@@ -1377,6 +1444,13 @@ def tool_icon(tool, colors):
         painter.setPen(QPen(QColor("#1e1e1e"), 1.5))
         painter.setBrush(QColor("#f97316"))
         painter.drawEllipse(QPointF(14, 10), 3.2, 3.2)
+    elif tool == "average":  # curves with their average and its band
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(79, 195, 247, 90))
+        painter.drawPolygon(QPolygonF([QPointF(4, 13), QPointF(10, 8), QPointF(16, 11), QPointF(24, 6),
+                                       QPointF(24, 14), QPointF(16, 19), QPointF(10, 16), QPointF(4, 21)]))
+        painter.setPen(QPen(QColor("#4fc3f7"), 2.2))
+        painter.drawPolyline(QPolygonF([QPointF(4, 17), QPointF(10, 12), QPointF(16, 15), QPointF(24, 10)]))
     elif tool == "curve_colors":
         for offset, color in ((0, "#440154"), (5, "#21918c"), (10, "#fde725")):
             painter.setPen(QPen(QColor(color), 2))
@@ -1389,7 +1463,8 @@ def tool_icon(tool, colors):
 class Sidebar(QFrame):
     """A column of tool buttons, beside the image or the line plot."""
 
-    LINE_TOOLS = (("channel", "Channel"), ("axis_limits", "Axis limits"), ("curve_colors", "Colors of several curves"))
+    LINE_TOOLS = (("channel", "Channel"), ("axis_limits", "Axis limits"), ("curve_colors", "Colors of several curves"),
+                  ("average", "Show averages"))
     IMAGE_TOOLS = (("channel", "Channel"), ("correction", "Image correction"), ("colormap", "Colormap and color scale"),
                    ("scan", "Show spectrum positions"))
 
@@ -1476,6 +1551,8 @@ class PlotPanel(QSplitter):
         buttons["channel"].clicked.connect(lambda: self.open_popup(self.channel_popup, buttons["channel"]))
         buttons["axis_limits"].clicked.connect(self.open_limits)
         buttons["curve_colors"].clicked.connect(lambda: self.open_popup(self.colors_popup, buttons["curve_colors"]))
+        buttons["average"].setCheckable(True)
+        buttons["average"].toggled.connect(self.line.set_average)
 
         # the image sidebar, as in the step scan app
         self.correction_popup = CorrectionPopup(self)
