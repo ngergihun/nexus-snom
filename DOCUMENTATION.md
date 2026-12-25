@@ -1,6 +1,8 @@
 # neaspec to NeXus: file format and converter
 
-Format version 0.18, 22 December 2026. For the short version, see [README.md](README.md).
+Format version 0.19, 24 December 2026. For the short version, see [README.md](README.md).
+
+Changes from 0.18: the `.gsf` maps of a line scan are stored in its entry (`data_afm`, `data_snom`, `[position]`) instead of as a scan entry of their own, so later scans keep their numbers; the channels `Z CH` and `Z H` are stored (`Z_CH`, `Z_H`); the rotation comes from the `.gsf` files when there are any, and its attribute `neaspec_name` says from where (`Neaspec_Angle` or `Rotation`).
 
 1. [Overview](#1-overview)
 2. [File structure](#2-file-structure)

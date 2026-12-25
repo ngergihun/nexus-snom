@@ -19,6 +19,7 @@ import html
 import io
 import re
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 
 import h5py
@@ -224,7 +225,11 @@ def write_report(path, output, wavenumbers=None):
                                                     order.get(e.name[1:].split("_")[0], 2)))
         links = "".join(f'<a href="#{e.name[1:]}">{html.escape(text(e, "title") or label(e.name[1:]))}</a>' for e in entries)
         body = "\n".join(report_entry(e, wavenumbers) for e in entries)
-        about = f"NeXus file, format version {h.attrs['format_version']}, written {h.attrs['file_time'][:16].replace('T', ' ')} UTC"
+        # file_time is local time with its offset from UTC, e.g. 2026-12-24T11:33:53+01:00
+        written = datetime.fromisoformat(str(h.attrs["file_time"]))
+        offset = written.strftime("%z")
+        when = written.strftime("%Y-%m-%d %H:%M") + (f" (UTC{offset[:3]}:{offset[3:5]})" if offset else "")
+        about = f"NeXus file, format version {h.attrs['format_version']}, written {when}"
     title = html.escape(path.stem)
     output.write_text(f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>{title}</title>'
                       f'<meta name="viewport" content="width=device-width, initial-scale=1"><style>{STYLE}</style></head><body><main>'

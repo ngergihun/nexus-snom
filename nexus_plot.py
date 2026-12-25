@@ -1698,6 +1698,7 @@ class PlotPanel(QSplitter):
 
     def clear(self, message="Select a field to plot"):
         self.data = self.frame = self.scan = None
+        self.image.setToolTip("")  # the hint for clicking positions belongs to the scan view
         self.items = []
         self.image.clear(message)
         self.line.clear("")

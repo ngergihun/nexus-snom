@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Local draft definition, version 0.18. Not an official NeXus (NIAC) definition. -->
+<!-- Local draft definition, version 0.19. Not an official NeXus (NIAC) definition. -->
 <definition xmlns="http://definition.nexusformat.org/nxdl/3.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" category="application" type="group" name="NXnanoftir" extends="NXobject" xsi:schemaLocation="http://definition.nexusformat.org/nxdl/3.1 ../nxdl.xsd">
     <symbols>
         <symbol name="n_position"><doc>Positions along the line; line scans only</doc></symbol>

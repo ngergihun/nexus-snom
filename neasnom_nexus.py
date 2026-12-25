@@ -46,7 +46,7 @@ from zoneinfo import ZoneInfo
 import h5py
 import numpy as np
 
-FORMAT_VERSION = "0.18"
+FORMAT_VERSION = "0.19"
 UNITS = {"µm": "um", "μm": "um", "°": "deg", "%": "percent", "px": "", "cm⁻¹": "1/cm", "cm^-1": "1/cm", "cm-1": "1/cm"}
 
 TEXT_LABELS = {"Scan", "Project", "Description", "Date", "Reference", "Laser Source", "Detector", "Demodulation Mode", "Version"}
