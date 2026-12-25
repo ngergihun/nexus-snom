@@ -165,6 +165,10 @@ def test_line_scan_maps(session, tmp_path):
         rotation = e["instrument/line/rotation"]
         assert rotation[()] == 90.4 and rotation.attrs["neaspec_name"] == "Neaspec_Angle"
         assert e["neaspec_parameters/Rotation"][()] == 90  # the header's value is kept as it is
+        # The report plots them along the line; it used to take them for scan images and fail
+        import convert_and_list
+        for name in ("data_afm", "data_snom"):
+            assert convert_and_list.plot_group(e[name]).startswith(b"\x89PNG")
     # The folder of the line scan alone
     with convert(next(session.glob("*NF LS*")), tmp_path / "b.nxs") as h:
         assert entries(h) == ["linescan_001"] and set(h["linescan_001/data_snom"]) == {"O2A"}

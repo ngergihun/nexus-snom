@@ -281,9 +281,12 @@ def plot_group(group, wavenumbers=None):
         ax.set_title("")
         return png(fig)
     entry, kind = group.parent, group.name.split("/")[-1]
-    is_image = kind in ("data_afm", "data_snom")
+    is_maps = kind in ("data_afm", "data_snom")
+    # The maps of a scan or hyperspectral scan are images; those of a line scan have one value per position.
+    is_image = is_maps and all(group[k].ndim == 2 for k in group if is_measured(group[k]))
+    is_line_map = is_maps and not is_image
     # Line scans and hyperspectral scans have several positions. They are drawn below each other.
-    is_line = not is_image and "point" != text(entry, "measurement_type")
+    is_line = not is_maps and "point" != text(entry, "measurement_type")
     axes_only = {"wavenumber", "run"} if is_line else {"wavenumber", "run", "mirror_position"}
     grid = channel_grid([k for k in group if is_measured(group[k]) and k not in axes_only and group[k].ndim > 0])
     rows, columns = len(grid), len(grid[0])
@@ -306,7 +309,14 @@ def plot_group(group, wavenumbers=None):
         values = values * factor
         ax.set_title(name.replace("_backward", " backward").replace("_", " "), fontsize=10, color=INK, loc="left")
         ax.tick_params(labelsize=8, colors=MUTED)
-        if is_image:
+        if is_line_map:  # along the line, at the middle of each position
+            place, place_label = positions(entry)
+            ax.plot(place, values, "o-", color=LINE, ms=3, lw=1)
+            ax.set_xlabel(place_label, fontsize=8)
+            ax.set_ylabel(unit or "a.u.", fontsize=8)
+            ax.grid(color="#e4e3df", lw=0.6)
+            ax.spines[["top", "right"]].set_visible(False)
+        elif is_image:
             extent, axis, _ = scan_frame(entry)
             image(fig, ax, values, extent, unit, "equal")
             ax.set_xlabel(axis.format("x"), fontsize=8)
